@@ -31,6 +31,7 @@ type Span struct {
 type Line struct {
 	Kind  Kind
 	Num   int // line number shown in the gutter, 0 for none
+	Old   int // for context lines in a diff, the number before the change
 	At    int // line in the working file, for the editor
 	Text  string
 	Spans []Span
@@ -126,8 +127,8 @@ func (r *Repo) FileDoc(path string, added map[int]bool) Doc {
 	return d
 }
 
-// DiffDoc shows the uncommitted changes to one file.
-func (r *Repo) DiffDoc(c Change) Doc {
+// DiffDoc shows the uncommitted changes to one file, compared with base.
+func (r *Repo) DiffDoc(c Change, base string) Doc {
 	if c.Status == '?' {
 		all := map[int]bool{}
 		src, _ := readText(filepath.Join(r.Root, c.Path))
@@ -140,7 +141,7 @@ func (r *Repo) DiffDoc(c Change) Doc {
 		return note("file too large to preview, press e to open it")
 	}
 	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
-		"--src-prefix=a/", "--dst-prefix=b/", r.base(), "--"}
+		"--src-prefix=a/", "--dst-prefix=b/", base, "--"}
 	if c.Orig != "" {
 		args = append(args, c.Orig)
 	}
@@ -191,6 +192,7 @@ func parseDiff(path string, patch []byte) Doc {
 					o, oldNum = o+1, oldNum+1
 				default:
 					line.Kind, line.Num, line.Spans = Context, newNum, newSpans[n]
+					line.Old = oldNum
 					o, n, oldNum, newNum = o+1, n+1, oldNum+1, newNum+1
 				}
 				d.Lines = append(d.Lines, line)

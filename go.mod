@@ -1,4 +1,4 @@
-module gecko
+module github.com/sergiosegrera/gecko
 
 go 1.27.4
 

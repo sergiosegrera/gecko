@@ -67,11 +67,14 @@ func OpenRepo(dir string) (*Repo, error) {
 	return &Repo{Root: strings.TrimSpace(string(out)), cache: map[string]fingerprint{}}, nil
 }
 
+// base is the commit that diffs compare against. It is the hash rather than
+// "HEAD", so cached previews are dropped when HEAD moves.
 func (r *Repo) base() string {
-	if _, err := git(r.Root, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+	out, err := git(r.Root, "rev-parse", "-q", "--verify", "HEAD")
+	if err != nil {
 		return emptyTree
 	}
-	return "HEAD"
+	return strings.TrimSpace(string(out))
 }
 
 func (r *Repo) Branch() string {

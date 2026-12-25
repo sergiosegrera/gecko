@@ -5,13 +5,13 @@ import "github.com/alecthomas/chroma/v2"
 // Theme colors come from navarasu/onedark.nvim ("darker" and "light").
 type Theme struct {
 	Name                                           string
-	Bg, BgAlt, BgSel, Fg, Dim, Muted               string
+	BgAlt, BgSel, Fg, Dim, Muted                   string
 	Red, Green, Yellow, Blue, Purple, Cyan, Orange string
 	DiffAdd, DiffDel                               string
 }
 
 var darker = Theme{
-	Name: "dark", Bg: "#1f2329", BgAlt: "#282c34", BgSel: "#323641",
+	Name: "dark", BgAlt: "#282c34", BgSel: "#323641",
 	Fg: "#a0a8b7", Dim: "#535965", Muted: "#7a818e",
 	Red: "#e55561", Green: "#8ebd6b", Yellow: "#e2b86b", Blue: "#4fa6ed",
 	Purple: "#bf68d9", Cyan: "#48b0bd", Orange: "#cc9057",
@@ -19,7 +19,7 @@ var darker = Theme{
 }
 
 var light = Theme{
-	Name: "light", Bg: "#fafafa", BgAlt: "#f0f0f0", BgSel: "#dcdcdc",
+	Name: "light", BgAlt: "#f0f0f0", BgSel: "#dcdcdc",
 	Fg: "#383a42", Dim: "#a0a1a7", Muted: "#818387",
 	Red: "#e45649", Green: "#50a14f", Yellow: "#986801", Blue: "#4078f2",
 	Purple: "#a626a4", Cyan: "#0184bc", Orange: "#c18401",

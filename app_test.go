@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewModel(repo)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	refresh(m)
 
 	got := map[string]byte{}
@@ -87,7 +88,7 @@ func TestEndToEnd(t *testing.T) {
 	m.selectPath("src/a.go")
 	m.load()
 	text := ansi.Strip(m.render())
-	for _, s := range []string{"-     return 1", "+     return 2", "● 4 new"} {
+	for _, s := range []string{"-     return 1", "+     return 2", "› src/a.go", "+1 -1   3/4", "\ue627 src/a.go"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("missing %q in\n%s", s, text)
 		}
@@ -106,7 +107,7 @@ func TestEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 
 	// Looking marks a file seen; editing it makes it new again.
 	press(m, "l", "]", "c")
@@ -160,7 +161,7 @@ func TestCleanRepoAndNoCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewModel(repo)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	refresh(m)
 	if !strings.Contains(ansi.Strip(m.render()), "+ hi") {
 		t.Error("staged file in a repo with no commits should show")
@@ -170,5 +171,227 @@ func TestCleanRepoAndNoCommits(t *testing.T) {
 	press(m, "j", "e", "G", "l")
 	if !strings.Contains(ansi.Strip(m.render()), "working tree clean") {
 		t.Error("expected clean state")
+	}
+}
+
+func TestPreviewLoadsInBackground(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		write(t, dir, n, n+"\n")
+	}
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	refresh(m)
+	m.async = true
+
+	// Moving twice before the first preview arrives keeps the old one up.
+	m.move(1)
+	first := m.fetch()
+	m.move(1)
+	if m.docPath != "a.txt" || m.currentPath() != "c.txt" || m.fetch() != nil {
+		t.Fatalf("shown %q, selected %q", m.docPath, m.currentPath())
+	}
+	// The stale result is cached, not shown; the wanted one is built next.
+	_, next := m.Update(first())
+	if m.docPath != "a.txt" || next == nil {
+		t.Fatalf("stale preview %q was shown", m.docPath)
+	}
+	m.Update(next())
+	if m.docPath != "c.txt" || m.seen.IsNew(*m.changeFor("c.txt")) {
+		t.Errorf("shown %q, want c.txt marked seen", m.docPath)
+	}
+	// A visited file is immediate.
+	m.move(-1)
+	if m.docPath != "b.txt" || m.want != nil {
+		t.Errorf("shown %q, want cached b.txt", m.docPath)
+	}
+}
+
+func TestHiddenFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	write(t, dir, ".gitignore", "secret.txt\n")
+	write(t, dir, ".github/ci.yml", "a\n")
+	write(t, dir, "secret.txt", "a\n")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	refresh(m)
+	if len(m.changes) != 0 || len(m.files) != 0 || !strings.Contains(ansi.Strip(m.render()), "hidden changes: 2") {
+		t.Errorf("dotfiles should be hidden: %v", m.files)
+	}
+	press(m, ".")
+	if len(m.changes) != 2 || len(m.files) != 2 {
+		t.Errorf("want the two dotfiles and no ignored file, got %v", m.files)
+	}
+	press(m, ".")
+	if len(m.changes) != 0 {
+		t.Error("toggle should hide them again")
+	}
+}
+
+func TestSideBySide(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	write(t, dir, "a.txt", "keep\nold one\nold two\nold three\nend\n")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-qm", "init")
+	write(t, dir, "a.txt", "keep\nnew one\nend\nextra\n")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	refresh(m)
+	press(m, "s")
+
+	screen := ansi.Strip(m.render())
+	for _, want := range []string{`2 - old one +2 \+ new one`, `3 - old two *\n`, `5 +end +3 +end`, ` 4 \+ extra`} {
+		if !regexp.MustCompile(want).MatchString(screen) {
+			t.Errorf("missing %q in\n%s", want, screen)
+		}
+	}
+	for _, w := range []int{120, 71, 40, 20} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		for i, l := range strings.Split(m.render(), "\n") {
+			if got := ansi.StringWidth(l); got != w {
+				t.Errorf("width %d row %d: %d", w, i, got)
+			}
+		}
+	}
+
+	// The cursor visits every row once, in screen order, and back.
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	press(m, "l")
+	var seen []string
+	for range 6 {
+		text := m.doc.Lines[m.line].Text
+		if m.doc.Lines[m.line].Kind == Hunk {
+			text = "@@"
+		}
+		seen = append(seen, text)
+		press(m, "j")
+	}
+	want := "@@|keep|new one|old two|old three|end"
+	if got := strings.Join(seen, "|"); got != want {
+		t.Errorf("cursor order = %q, want %q", got, want)
+	}
+	press(m, "k", "k", "k", "k", "k", "k", "k", "k")
+	if m.line != 0 {
+		t.Errorf("k should return to the top, at %d", m.line)
+	}
+}
+
+func TestNarrow(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	write(t, dir, "a.txt", "first file\n")
+	write(t, dir, "b.txt", "\tsecond := call(alpha, beta, gamma, delta, epsilon, zeta, eta)\n")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 50, Height: 20})
+	refresh(m)
+	press(m, "j", "k")
+	if s := ansi.Strip(m.render()); strings.Contains(s, "first file") || !m.seen.IsNew(*m.changeFor("a.txt")) {
+		t.Errorf("list should be alone and nothing seen yet:\n%s", s)
+	}
+	press(m, "l")
+	if s := ansi.Strip(m.render()); !strings.Contains(s, "first file") || strings.Contains(s, "b.txt") {
+		t.Errorf("preview should be alone:\n%s", s)
+	}
+	press(m, "]", "f")
+	if s := ansi.Strip(m.render()); !strings.Contains(s, "eta)") || !m.focusDoc {
+		t.Errorf("]f should show the whole wrapped next file:\n%s", s)
+	}
+	press(m, "w")
+	if s := ansi.Strip(m.render()); strings.Contains(s, "eta)") || !strings.Contains(s, "›") {
+		t.Errorf("unwrapped line should be cut and marked:\n%s", s)
+	}
+	for _, l := range strings.Split(m.render(), "\n") {
+		if w := ansi.StringWidth(l); w != 50 {
+			t.Errorf("row width %d", w)
+		}
+	}
+	press(m, "h")
+	if m.focusDoc {
+		t.Error("h should go back to the list")
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	for _, text := range []string{"", "short", "    call(alpha, beta, gamma, delta, epsilon)", strings.Repeat("x", 40), "界界界界界界界界界界界界"} {
+		for _, w := range []int{1, 2, 7, 20} {
+			end := 0
+			for _, s := range wrapText(text, w) {
+				if s.From != end || (s.To <= s.From && text != "") {
+					t.Fatalf("%q at %d: gap or empty segment %+v", text, w, s)
+				}
+				end = s.To
+			}
+			if end != ansi.StringWidth(text) {
+				t.Fatalf("%q at %d: ends at %d", text, w, end)
+			}
+		}
+	}
+}
+
+func TestFooterIndicators(t *testing.T) {
+	m := &Model{theme: darker, width: 60, wrap: true}
+	if got := ansi.Strip(m.footer()); !strings.HasSuffix(got, "wrap ") || strings.Contains(got, "split") {
+		t.Errorf("default footer %q", got)
+	}
+	m.wrap, m.split, m.follow, m.hidden = false, true, true, true
+	if got := ansi.Strip(m.footer()); !strings.HasSuffix(got, "nowrap  split  follow  hidden ") || ansi.StringWidth(got) != 60 {
+		t.Errorf("footer %q", got)
+	}
+}
+
+func TestFollowsBranchAndHead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	write(t, dir, "a.txt", "one\n")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-qm", "1")
+	write(t, dir, "a.txt", "two\n")
+	run(t, dir, "commit", "-qam", "2")
+	write(t, dir, "a.txt", "three\n")
+
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	refresh(m)
+	if s := ansi.Strip(m.render()); !strings.Contains(s, "main › a.txt") || !strings.Contains(s, "- two") {
+		t.Fatalf("before:\n%s", s)
+	}
+	run(t, dir, "switch", "-qc", "other")
+	refresh(m)
+	if s := ansi.Strip(m.render()); !strings.Contains(s, "other › a.txt") {
+		t.Errorf("branch name did not update:\n%s", s)
+	}
+	// HEAD moves while the file and its status stay the same.
+	run(t, dir, "reset", "-q", "HEAD~1")
+	refresh(m)
+	if s := ansi.Strip(m.render()); !strings.Contains(s, "- one") || strings.Contains(s, "- two") {
+		t.Errorf("diff is stale after HEAD moved:\n%s", s)
 	}
 }

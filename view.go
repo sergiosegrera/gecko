@@ -11,76 +11,42 @@ import (
 )
 
 const (
-	wideAt = 110 // columns at which the list moves beside the preview
-	gutter = 7   // "1234 + "
+	gap = 2 // blank columns between the list and the preview
 )
-
-// Row is one screen row of the preview: a slice of a line's columns.
-type Row struct{ Line, From int }
-
-func (m *Model) wide() bool { return m.width >= wideAt }
 
 // bodyHeight excludes the header and footer.
 func (m *Model) bodyHeight() int { return max(1, m.height-2) }
 
+// The list sits left of the preview, at every width. It narrows when comparing,
+// to leave room for both sides.
 func (m *Model) listWidth() int {
-	if m.wide() {
-		return clamp(m.width*28/100, 30, 50)
+	if m.narrow() {
+		return m.width
 	}
-	return m.width
-}
-
-func (m *Model) listHeight() int {
-	if m.wide() {
-		return m.bodyHeight()
+	w := clamp(m.width*30/100, 20, 46)
+	if m.split && m.view == ChangesView {
+		w = clamp(m.width*20/100, 18, 36)
 	}
-	return clamp(len(m.items), min(3, m.bodyHeight()), max(3, m.bodyHeight()/3))
+	return min(w, m.width/2)
 }
 
 func (m *Model) docWidth() int {
-	if m.wide() {
-		return m.width - m.listWidth() - 1
+	if m.narrow() {
+		return m.width
 	}
-	return m.width
+	return m.width - m.listWidth() - gap
 }
 
-func (m *Model) docHeight() int {
-	if m.wide() {
-		return m.bodyHeight()
-	}
-	return max(1, m.bodyHeight()-m.listHeight()-1) // 1 for the file name bar
-}
+func (m *Model) docHeight() int { return m.bodyHeight() }
 
-func (m *Model) layoutRows() {
-	m.rows = m.rows[:0]
-	w := max(1, m.docWidth()-gutter)
-	for i, l := range m.doc.Lines {
-		if !m.wrap || l.Kind == Hunk || l.Kind == Note {
-			m.rows = append(m.rows, Row{i, m.hscroll})
-			continue
-		}
-		total := ansi.StringWidth(l.Text)
-		for from := 0; ; from += w {
-			m.rows = append(m.rows, Row{i, from})
-			if from+w >= total {
-				break
-			}
-		}
-	}
-	m.clampOffset()
-}
-
-func (m *Model) rowOf(line int) int {
-	for i, r := range m.rows {
-		if r.Line >= line {
-			return i
-		}
-	}
-	return len(m.rows)
-}
-
+// paint styles text. An empty bg keeps the terminal's own background, so
+// transparency shows through.
 func paint(fg, bg string) lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(rgb(fg)).Background(rgb(bg))
+	s := lipgloss.NewStyle().Foreground(rgb(fg))
+	if bg != "" {
+		s = s.Background(rgb(bg))
+	}
+	return s
 }
 
 func rgb(s string) color.Color { return lipgloss.Color(s) }
@@ -104,47 +70,95 @@ func bar(w int, bg string, cells ...cell) string {
 		b.WriteString(paint(c.fg, bg).Bold(c.bold).Render(t))
 	}
 	if used < w {
-		b.WriteString(paint(bg, bg).Render(strings.Repeat(" ", w-used)))
+		pad := strings.Repeat(" ", w-used)
+		if bg != "" {
+			pad = lipgloss.NewStyle().Background(rgb(bg)).Render(pad)
+		}
+		b.WriteString(pad)
 	}
 	return b.String()
 }
 
+// header is a breadcrumb: the branch, then the selected file, its line counts
+// and its place among the changes.
 func (m *Model) header() string {
 	t := m.theme
-	tab := func(v View, name string) cell {
-		if m.view == v {
-			return cell{" " + name + " ", t.Blue, true}
+	var right []cell
+	name := ""
+	if it := m.current(); it != nil {
+		name = clean(it.Path)
+		if it.Dir {
+			name += "/"
+		} else if c := it.Change; c != nil {
+			if c.Added > 0 {
+				right = append(right, cell{fmt.Sprintf(" +%d", c.Added), t.Green, false})
+			}
+			if c.Del > 0 {
+				right = append(right, cell{fmt.Sprintf(" -%d", c.Del), t.Red, false})
+			}
 		}
-		return cell{" " + name + " ", t.Dim, false}
-	}
-	unread := 0
-	for _, c := range m.changes {
-		if m.seen.IsNew(c) {
-			unread++
+		if m.view == ChangesView {
+			right = append(right, cell{fmt.Sprintf("   %d/%d", m.cursor+1, len(m.items)), t.Dim, false})
 		}
 	}
-	cells := []cell{{" gecko", t.Green, true}, {"  " + m.branch + "  ", t.Muted, false},
-		tab(ChangesView, fmt.Sprintf("changes %d", len(m.changes))), tab(FilesView, "files")}
-	if unread > 0 {
-		cells = append(cells, cell{fmt.Sprintf("  ● %d new", unread), t.Yellow, false})
+
+	lead := " "
+	if m.narrow() && m.focusDoc {
+		lead = " ‹ "
 	}
-	if m.follow {
-		cells = append(cells, cell{"  follow", t.Cyan, true})
+	left := []cell{{lead + m.branch, t.Dim, false}}
+	used := ansi.StringWidth(lead+m.branch) + 1 // and the right margin
+	for _, c := range right {
+		used += ansi.StringWidth(c.text)
 	}
-	return bar(m.width, t.BgAlt, cells...)
+	if name != "" {
+		left = append(left, cell{" › ", t.Dim, false})
+		// A long path loses its start, so the file name stays readable.
+		room := max(1, m.width-used-3)
+		if over := ansi.StringWidth(name) - room; over > 0 {
+			name = ansi.TruncateLeft(name, over+1, "…")
+		}
+		left = append(left, cell{name, t.Fg, true})
+		used += 3 + ansi.StringWidth(name)
+	}
+	space := cell{strings.Repeat(" ", max(0, m.width-used)), t.Dim, false}
+	return bar(m.width, "", append(append(left, space), right...)...)
 }
 
 func (m *Model) footer() string {
 	t := m.theme
 	switch {
 	case m.typing && m.focusDoc:
-		return bar(m.width, t.BgAlt, cell{" /" + m.search + "▏", t.Fg, false})
+		return bar(m.width, "", cell{" /" + m.search + "▏", t.Fg, false})
 	case m.typing:
-		return bar(m.width, t.BgAlt, cell{" /" + m.filter + "▏", t.Fg, false})
+		return bar(m.width, "", cell{" /" + m.filter + "▏", t.Fg, false})
 	case m.status != "":
-		return bar(m.width, t.BgAlt, cell{" " + m.status, t.Red, false})
+		return bar(m.width, "", cell{" " + m.status, t.Red, false})
 	}
-	return bar(m.width, t.BgAlt, cell{" ? help  j/k move  l/h in/out  e nvim  tab view  f follow", t.Muted, false})
+	// Keys live behind ?. The right side shows which toggles are in effect.
+	on := []cell{{"nowrap", t.Muted, false}}
+	if m.wrap {
+		on[0].text = "wrap"
+	}
+	if m.split {
+		on = append(on, cell{"split", t.Purple, false})
+	}
+	if m.follow {
+		on = append(on, cell{"follow", t.Cyan, false})
+	}
+	if m.hidden {
+		on = append(on, cell{"hidden", t.Yellow, false})
+	}
+	left := cell{" ? help", t.Dim, false}
+	used := len(left.text) + 1 // and the right margin
+	for i := range on {
+		if i > 0 {
+			on[i].text = "  " + on[i].text
+		}
+		used += len(on[i].text)
+	}
+	space := cell{strings.Repeat(" ", max(1, m.width-used)), t.Dim, false}
+	return bar(m.width, "", append([]cell{left, space}, on...)...)
 }
 
 func (m *Model) statusColor(s byte) string {
@@ -173,7 +187,7 @@ func (m *Model) listLines(w, h int) []string {
 	out := make([]string, 0, h)
 	for i := m.top; i < len(m.items) && len(out) < h; i++ {
 		it := m.items[i]
-		bg := t.Bg
+		bg := ""
 		if i == m.cursor {
 			bg = t.BgSel
 			if m.focusDoc {
@@ -196,7 +210,7 @@ func (m *Model) listLines(w, h int) []string {
 		cells = append(cells, status, cell{strings.Repeat("  ", it.Depth), t.Fg, false})
 
 		var stats []cell
-		if c := it.Change; c != nil && !it.Dir {
+		if c := it.Change; c != nil && !it.Dir && w >= 30 { // narrow lists keep the name
 			if c.Added > 0 {
 				stats = append(stats, cell{fmt.Sprintf(" +%d", c.Added), t.Green, false})
 			}
@@ -208,13 +222,30 @@ func (m *Model) listLines(w, h int) []string {
 		for _, s := range stats {
 			statsWidth += len(s.text)
 		}
-		room := max(1, w-5-2*it.Depth-statsWidth)
+		var glyph []cell
+		iconWidth := 0
+		if m.icons {
+			i := iconFor(it.Path)
+			g, color := i.glyph, i.color(t)
+			if it.Dir {
+				g, color = iconFolder, t.Blue
+				if it.Open {
+					g = iconFolderOpen
+				}
+			}
+			glyph, iconWidth = []cell{{g + " ", color, false}}, 2
+		}
+		room := max(1, w-5-2*it.Depth-iconWidth-statsWidth)
 
+		cells = append(cells, glyph...)
 		switch {
 		case it.Dir:
-			arrow := "▸ "
-			if it.Open {
-				arrow = "▾ "
+			arrow := ""
+			if !m.icons { // the folder icon shows open or closed
+				arrow = "▸ "
+				if it.Open {
+					arrow = "▾ "
+				}
 			}
 			cells = append(cells, cell{ansi.Truncate(arrow+clean(it.Name)+"/", room, "…"), t.Blue, false})
 		default:
@@ -238,7 +269,7 @@ func (m *Model) listLines(w, h int) []string {
 		out = append(out, bar(w, bg, cells...))
 	}
 	for len(out) < h {
-		out = append(out, bar(w, t.Bg))
+		out = append(out, bar(w, ""))
 	}
 	return out
 }
@@ -264,51 +295,92 @@ func slice(spans []Span, from, w int) []Span {
 	return out
 }
 
+// half renders one line, or one side of a comparison, w columns wide. num is
+// zero on rows that continue a wrapped line.
+func (m *Model) half(l Line, num int, seg Seg, w int, current bool) string {
+	t := m.theme
+	bg, sign, signColor := "", " ", t.Dim
+	switch l.Kind {
+	case Added:
+		bg, sign, signColor = t.DiffAdd, "+", t.Green
+	case Deleted:
+		bg, sign, signColor = t.DiffDel, "-", t.Red
+	}
+	numColor := t.Dim
+	if current {
+		bg, numColor = t.BgSel, t.Yellow
+	}
+	label := ""
+	if num > 0 {
+		label = fmt.Sprint(num)
+	} else {
+		sign = " "
+	}
+	g := m.gutter()
+	cells := []cell{{fmt.Sprintf("%*s ", g-3, label), numColor, false}, {sign + " ", signColor, true}}
+	if seg.From >= 0 {
+		cells = append(cells, cell{strings.Repeat(" ", seg.Indent), t.Fg, false})
+		cut := !m.wrap && ansi.StringWidth(l.Text) > seg.To
+		n := seg.To - seg.From
+		if cut {
+			n--
+		}
+		used := 0
+		for _, s := range slice(l.Spans, seg.From, n) {
+			used += ansi.StringWidth(s.Text)
+			cells = append(cells, cell{s.Text, t.Syntax(s.Type), false})
+		}
+		if cut {
+			cells = append(cells, cell{strings.Repeat(" ", max(0, n-used)) + "›", t.Muted, false})
+		}
+	}
+	return bar(w, bg, cells...)
+}
+
 func (m *Model) docLines(w, h int) []string {
 	t := m.theme
+	split := m.comparing()
 	out := make([]string, 0, h)
 	for i := m.offset; i < len(m.rows) && len(out) < h; i++ {
 		r := m.rows[i]
 		l := m.doc.Lines[r.Line]
-		bg, sign, signColor := t.Bg, " ", t.Dim
-		switch l.Kind {
-		case Added:
-			bg, sign, signColor = t.DiffAdd, "+", t.Green
-		case Deleted:
-			bg, sign, signColor = t.DiffDel, "-", t.Red
-		case Hunk:
-			bg = t.BgAlt
+		current := m.focusDoc && (r.Line == m.line || r.Old == m.line)
+		number := func(n int) int {
+			if !r.Cont {
+				return n
+			}
+			return 0
 		}
-		current := m.focusDoc && r.Line == m.line
-		if current {
-			bg = t.BgSel
-		}
-		switch l.Kind {
-		case Hunk:
+		switch {
+		case l.Kind == Hunk:
+			bg := ""
+			if current {
+				bg = t.BgSel
+			}
 			out = append(out, bar(w, bg, cell{" " + l.Text, t.Purple, false}))
-			continue
-		case Note:
-			out = append(out, bar(w, bg, cell{"  " + clean(l.Text), t.Muted, false}))
-			continue
+		case l.Kind == Note:
+			out = append(out, bar(w, "", cell{"  " + clean(l.Text), t.Muted, false}))
+		case split:
+			side := (w - gap) / 2
+			left, right := bar(side, ""), bar(w-gap-side, "")
+			if r.Old >= 0 {
+				old := m.doc.Lines[r.Old]
+				n := old.Num
+				if old.Kind == Context {
+					n = old.Old
+				}
+				left = m.half(old, number(n), r.OldSeg, side, current)
+			}
+			if l.Kind != Deleted {
+				right = m.half(l, number(l.Num), r.Seg, w-gap-side, current)
+			}
+			out = append(out, left+strings.Repeat(" ", gap)+right)
+		default:
+			out = append(out, m.half(l, number(l.Num), r.Seg, w, current))
 		}
-		num := ""
-		if i == 0 || m.rows[i-1].Line != r.Line {
-			num = fmt.Sprint(l.Num)
-		} else {
-			sign = " "
-		}
-		numColor := t.Dim
-		if current {
-			numColor = t.Yellow
-		}
-		cells := []cell{{fmt.Sprintf("%4s ", num), numColor, false}, {sign + " ", signColor, true}}
-		for _, s := range slice(l.Spans, r.From, max(1, w-gutter)) {
-			cells = append(cells, cell{s.Text, t.Syntax(s.Type), false})
-		}
-		out = append(out, bar(w, bg, cells...))
 	}
 	for len(out) < h {
-		out = append(out, bar(w, t.Bg))
+		out = append(out, bar(w, ""))
 	}
 	return out
 }
@@ -317,10 +389,10 @@ var helpText = [][2]string{
 	{"j / k", "move down / up"}, {"gg / G", "top / bottom"},
 	{"ctrl-d / ctrl-u", "half page"}, {"J / K", "scroll preview"},
 	{"l / enter", "into preview, open folder"}, {"h / esc", "back, close folder"},
-	{"]c / [c  n / N", "next / previous change"}, {"/", "filter files, or search preview"},
+	{"]c / [c  n / N", "next / previous change"}, {"]f / [f", "next / previous file"}, {"/", "filter files, or search preview"},
 	{"tab  1  2", "changes / files"}, {"e / E", "nvim here / in a Rex split"},
 	{"m / M", "toggle seen / mark all seen"}, {"f", "follow the latest edit"},
-	{"w  H / L", "wrap, scroll sideways"}, {"t", "light / dark"}, {"q", "quit"},
+	{"w  H / L", "wrap, scroll sideways"}, {".", "show / hide dotfiles"}, {"s", "before / after side by side"}, {"t", "light / dark"}, {"q", "quit"},
 }
 
 func (m *Model) render() string {
@@ -332,25 +404,26 @@ func (m *Model) render() string {
 	var body []string
 	switch {
 	case m.help:
-		body = append(body, bar(m.width, t.Bg))
+		body = append(body, bar(m.width, ""))
 		for _, kv := range helpText {
-			body = append(body, bar(m.width, t.Bg, cell{fmt.Sprintf("  %-18s", kv[0]), t.Blue, false}, cell{kv[1], t.Fg, false}))
+			body = append(body, bar(m.width, "", cell{fmt.Sprintf("  %-18s", kv[0]), t.Blue, false}, cell{kv[1], t.Fg, false}))
 		}
 		for len(body) < h {
-			body = append(body, bar(m.width, t.Bg))
+			body = append(body, bar(m.width, ""))
 		}
 		body = body[:h]
-	case m.wide():
-		list, doc := m.listLines(m.listWidth(), h), m.docLines(m.docWidth(), h)
-		for i := range list {
-			body = append(body, list[i]+paint(t.BgSel, t.Bg).Render("│")+doc[i])
-		}
+	case !m.previewing():
+		body = m.listLines(m.width, h)
 	default:
-		body = m.listLines(m.width, m.listHeight())
-		title := m.docPath
-		body = append(body, bar(m.width, t.BgAlt, cell{" " + clean(title), t.Muted, false}))
-		body = append(body, m.docLines(m.width, m.docHeight())...)
-		body = body[:min(len(body), h)]
+		doc := m.docLines(m.docWidth(), h)
+		if m.narrow() {
+			body = doc
+			break
+		}
+		list := m.listLines(m.listWidth(), h)
+		for i := range list {
+			body = append(body, list[i]+strings.Repeat(" ", gap)+doc[i])
+		}
 	}
 	return strings.Join(append(append([]string{m.header()}, body...), m.footer()), "\n")
 }
