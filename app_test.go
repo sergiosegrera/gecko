@@ -495,3 +495,53 @@ func TestPullRequestReplacesBranch(t *testing.T) {
 		t.Error("a merged pull request is not open")
 	}
 }
+
+func TestWithoutGit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := t.TempDir()
+	write(t, dir, "docs/deep/note.txt", "a note\n")
+	write(t, dir, "top.txt", "on top\n")
+	write(t, dir, ".secret", "x\n")
+
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	refresh(m)
+	// Only the top level is read until a folder is opened.
+	if got := strings.Join(m.files, " "); got != "docs/ top.txt" || len(m.items) != 2 {
+		t.Fatalf("files = %q, %d rows", got, len(m.items))
+	}
+	press(m, "l", "j", "l", "j")
+	if s := ansi.Strip(m.render()); m.currentPath() != "docs/deep/note.txt" || !strings.Contains(s, "a note") {
+		t.Fatalf("selected %q:\n%s", m.currentPath(), s)
+	}
+	// New files appear on refresh, and the folders stay open.
+	write(t, dir, "docs/deep/other.txt", "b\n")
+	refresh(m)
+	if len(m.items) != 5 || m.currentPath() != "docs/deep/note.txt" {
+		t.Errorf("%d rows, selected %q", len(m.items), m.currentPath())
+	}
+	press(m, "/", "d", "e", "e", "p", "enter")
+	for _, it := range m.items {
+		if strings.HasSuffix(it.Path, "/") {
+			t.Errorf("filter listed a folder: %q", it.Path)
+		}
+	}
+	press(m, "esc", "tab")
+	if m.view != FilesView || m.status != "not a git repository" {
+		t.Errorf("view %d, status %q", m.view, m.status)
+	}
+
+	if _, err := OpenRepo(filepath.Join(dir, "top.txt")); err == nil {
+		t.Error("a file is not a directory to browse")
+	}
+	// A repository git cannot open is an error, not a folder to browse.
+	write(t, dir, ".git", "gitdir: /nowhere\n")
+	if _, err := OpenRepo(dir); err == nil {
+		t.Error("want the git error")
+	}
+}

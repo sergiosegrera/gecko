@@ -23,7 +23,7 @@ brew install --cask sergiosegrera/tap/gecko
 # or: go install github.com/sergiosegrera/gecko@latest
 ```
 
-gecko needs `git`, and uses `$VISUAL`, `$EDITOR` or `nvim` to open files.
+gecko uses `git` to show changes, and `$VISUAL`, `$EDITOR` or `nvim` to open files.
 
 ```sh
 gecko          # or: gecko -follow, gecko -theme light, gecko path/to/repo
@@ -45,6 +45,10 @@ updates the cask in `sergiosegrera/homebrew-tap`.
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+Outside a git repository, gecko is a plain file browser: there is no changes
+view, follow mode or pull request. It reads only the folders you open, so it is
+quick even in your home directory, and `/` searches only those.
 
 The list is on the left, the preview on the right, over your terminal's own
 background. Below 90 columns they take turns: `l` opens the preview at full

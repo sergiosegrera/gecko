@@ -1,4 +1,5 @@
-// Command gecko is a small viewer for the changes in a git repository.
+// Command gecko is a small viewer for the changes in a git repository. Outside
+// one, it browses the files.
 package main
 
 import (
@@ -48,7 +49,7 @@ func main() {
 	debug.SetGCPercent(50) // trade a little CPU for a smaller heap
 
 	m := NewModel(repo)
-	m.follow, m.icons, m.async = *follow, *icons, true
+	m.follow, m.icons, m.async = *follow && !repo.Plain, *icons, true
 	switch *theme {
 	case "dark":
 		m.theme, m.auto = darker, false

@@ -30,6 +30,7 @@ type Change struct {
 
 type Repo struct {
 	Root  string
+	Plain bool // not in a git repository: files can be browsed, nothing more
 	cache map[string]fingerprint
 
 	// Line counts and the file list only change when HEAD, the status or a
@@ -62,7 +63,7 @@ func git(dir string, args ...string) ([]byte, error) {
 func OpenRepo(dir string) (*Repo, error) {
 	out, err := git(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, err
+		return openPlain(dir, err)
 	}
 	return &Repo{Root: strings.TrimSpace(string(out)), cache: map[string]fingerprint{}}, nil
 }

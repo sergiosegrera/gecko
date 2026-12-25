@@ -58,7 +58,7 @@ func (m *Model) lookupPR() tea.Cmd {
 		m.pr, m.prAt = nil, time.Time{}
 		m.prBranch = m.branch
 	}
-	if !m.async || m.prBusy || m.branch == "" || m.branch == "detached" || time.Since(m.prAt) < prEvery {
+	if !m.async || m.repo.Plain || m.prBusy || m.branch == "" || m.branch == "detached" || time.Since(m.prAt) < prEvery {
 		return nil
 	}
 	m.prBusy, m.prAt = true, time.Now()

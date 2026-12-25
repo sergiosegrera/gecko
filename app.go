@@ -78,8 +78,12 @@ type tickMsg struct{}
 type editorDoneMsg struct{ err error }
 
 func NewModel(repo *Repo) *Model {
-	return &Model{repo: repo, seen: LoadSeen(repo.Root), theme: darker, auto: true,
+	m := &Model{repo: repo, seen: LoadSeen(repo.Root), theme: darker, auto: true,
 		open: map[string]bool{}, wrap: true, icons: true}
+	if repo.Plain {
+		m.view = FilesView
+	}
+	return m
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -91,6 +95,9 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) snapshot() tea.Cmd {
 	repo := m.repo
 	return func() tea.Msg {
+		if repo.Plain { // apply lists the files, as it knows which folders are open
+			return snapshotMsg{branch: repo.label()}
+		}
 		changes, err := repo.Changes()
 		if err != nil {
 			return snapshotMsg{err: err}
@@ -158,6 +165,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) apply(s snapshotMsg) {
+	if m.repo.Plain {
+		s.files, s.err = m.repo.List(m.open)
+	}
 	if s.err != nil {
 		m.status = s.err.Error()
 		return

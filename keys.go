@@ -54,6 +54,14 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if m.repo.Plain {
+		switch k {
+		case "tab", "1", "f", "s", "o":
+			m.status = "not a git repository"
+			return m, nil
+		}
+	}
+
 	switch k {
 	case "q":
 		return m, tea.Quit

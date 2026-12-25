@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,6 +41,9 @@ func (m *Model) toggleHidden() {
 
 func (m *Model) reload() {
 	current := m.currentPath()
+	if m.repo.Plain { // a folder that was just opened has not been read yet
+		m.apply(m.all)
+	}
 	m.rebuild()
 	m.selectPath(current)
 	m.load()
@@ -66,6 +70,9 @@ func (m *Model) rebuild() {
 	m.items = m.items[:0]
 	switch {
 	case m.filter != "":
+		if m.repo.Plain { // only files can be picked
+			paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return strings.HasSuffix(p, "/") })
+		}
 		for _, match := range fuzzy.Find(m.filter, paths) {
 			m.items = append(m.items, Item{Path: match.Str, Name: match.Str, Change: m.changeFor(match.Str)})
 		}
@@ -96,8 +103,10 @@ func tree(paths []string, open map[string]bool, changes []Change) []Item {
 	dirs, files := map[string][]string{}, map[string][]string{}
 	known := map[string]bool{}
 	for _, p := range paths {
-		parent := path.Dir(p)
-		files[parent] = append(files[parent], p)
+		parent := path.Dir(p) // of "a/b/", a directory, this is "a/b"
+		if !strings.HasSuffix(p, "/") {
+			files[parent] = append(files[parent], p)
+		}
 		for d := parent; d != "." && !known[d]; d = path.Dir(d) {
 			known[d] = true
 			dirs[path.Dir(d)] = append(dirs[path.Dir(d)], d)

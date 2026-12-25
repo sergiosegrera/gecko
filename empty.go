@@ -61,6 +61,12 @@ func (m *Model) emptyScreen(w, h int) []string {
 	if m.view == FilesView {
 		message, hint = "no files", "tab for changes"
 	}
+	if m.repo.Plain {
+		hint = ""
+		if len(m.all.files) > 0 {
+			hint = "press . to show hidden files"
+		}
+	}
 	if n := len(m.all.changes) - len(m.changes); m.view == ChangesView && n > 0 {
 		message, hint = fmt.Sprintf("hidden changes: %d", n), "press . to show them"
 	}
