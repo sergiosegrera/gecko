@@ -106,8 +106,15 @@ func (m *Model) header() string {
 	if m.narrow() && m.focusDoc {
 		lead = " ‹ "
 	}
-	left := []cell{{lead + m.branch, t.Dim, false}}
-	used := ansi.StringWidth(lead+m.branch) + 1 // and the right margin
+	// A long branch name gives way, so there is room for the file.
+	branch := ansi.Truncate(m.branch, max(12, m.width/3), "…")
+	left := []cell{{lead + branch, t.Dim, false}}
+	used := ansi.StringWidth(lead+branch) + 1 // and the right margin
+	if m.pr != nil {
+		number := " " + m.pr.String()
+		left = append(left, cell{number, t.Blue, false})
+		used += ansi.StringWidth(number)
+	}
 	for _, c := range right {
 		used += ansi.StringWidth(c.text)
 	}
@@ -390,7 +397,7 @@ var helpText = [][2]string{
 	{"ctrl-d / ctrl-u", "half page"}, {"J / K", "scroll preview"},
 	{"l / enter", "into preview, open folder"}, {"h / esc", "back, close folder"},
 	{"]c / [c  n / N", "next / previous change"}, {"]f / [f", "next / previous file"}, {"/", "filter files, or search preview"},
-	{"tab  1  2", "changes / files"}, {"e / E", "nvim here / in a Rex split"},
+	{"tab  1  2", "changes / files"}, {"e / E", "nvim here / in a Rex split"}, {"o", "open the pull request"},
 	{"m / M", "toggle seen / mark all seen"}, {"f", "follow the latest edit"},
 	{"w  H / L", "wrap, scroll sideways"}, {".", "show / hide dotfiles"}, {"s", "before / after side by side"}, {"t", "light / dark"}, {"q", "quit"},
 }

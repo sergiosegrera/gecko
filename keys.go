@@ -187,6 +187,8 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.cache, m.docKey = cache{}, ""
 		m.reload()
+	case "o":
+		return m, m.openInBrowser()
 	case "e":
 		return m, m.edit(false)
 	case "E":

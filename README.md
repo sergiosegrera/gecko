@@ -61,6 +61,7 @@ commits, and it never takes git's index lock.
 | `]f`, `[f` | next / previous file |
 | `tab`, `1`, `2` | changes / files |
 | `e`, `E` | open in nvim here, or in a Rex split |
+| `o` | open the pull request in a browser |
 | `m`, `M` | toggle seen, mark all seen |
 | `f` | follow the latest edit |
 | `w`, `H` `L` | wrap, scroll sideways |
@@ -74,6 +75,10 @@ The right side of the footer shows the toggles in effect: `wrap` or `nowrap`,
 
 Images (PNG, JPEG, GIF) are shown as pictures in terminals that can draw them,
 including Rex, Ghostty and kitty, and as colored blocks elsewhere.
+
+When the branch has an open pull request, its number appears after the branch
+name. This uses the [GitHub CLI](https://cli.github.com): without `gh`,
+or when signed out, you just see the branch.
 
 The top line shows the branch, the selected file, its line counts and its place
 in the list. File icons need a Nerd Font, which Rex includes; elsewhere install

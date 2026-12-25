@@ -50,6 +50,10 @@ type Model struct {
 	follow   bool
 	wrap     bool
 	icons    bool
+	pr       *PR
+	prBranch string // branch pr was last looked up for
+	prAt     time.Time
+	prBusy   bool
 	split    bool // before and after side by side
 	help     bool
 	hscroll  int
@@ -102,11 +106,17 @@ func tick() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
-	return m, tea.Batch(cmd, m.fetch())
+	return m, tea.Batch(cmd, m.fetch(), m.lookupPR())
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case prMsg:
+		m.gotPR(msg)
+	case browserMsg:
+		if msg.err != nil {
+			m.status = "gh: " + msg.err.Error()
+		}
 	case docMsg:
 		m.built(msg)
 	case tea.WindowSizeMsg:
