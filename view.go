@@ -412,6 +412,8 @@ func (m *Model) render() string {
 			body = append(body, bar(m.width, ""))
 		}
 		body = body[:h]
+	case m.loaded && len(m.items) == 0 && m.filter == "":
+		body = m.emptyScreen(m.width, h)
 	case !m.previewing():
 		body = m.listLines(m.width, h)
 	default:
@@ -430,6 +432,7 @@ func (m *Model) render() string {
 
 func (m *Model) View() tea.View {
 	v := tea.NewView(m.render())
+	v.Images = m.pictures()
 	v.AltScreen = true
 	v.ReportFocus = true
 	v.MouseMode = tea.MouseModeCellMotion

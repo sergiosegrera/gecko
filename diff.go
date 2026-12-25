@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,9 +39,12 @@ type Line struct {
 }
 
 // Doc is what the preview pane shows: a diff or a file.
-type Doc struct{ Lines []Line }
+type Doc struct {
+	Lines []Line
+	Image image.Image // drawn below the lines
+}
 
-func note(s string) Doc { return Doc{[]Line{{Kind: Note, Text: s, At: 1}}} }
+func note(s string) Doc { return Doc{Lines: []Line{{Kind: Note, Text: s, At: 1}}} }
 
 // clean expands tabs and drops control characters, so file contents can't
 // send escape sequences to the terminal.
@@ -116,7 +120,7 @@ func (r *Repo) FileDoc(path string, added map[int]bool) Doc {
 		return note(problem)
 	}
 	spans := highlight(path, src)
-	d := Doc{make([]Line, len(src))}
+	d := Doc{Lines: make([]Line, len(src))}
 	for i, s := range src {
 		k := Context
 		if added[i+1] {

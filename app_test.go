@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,8 +172,25 @@ func TestCleanRepoAndNoCommits(t *testing.T) {
 	run(t, dir, "commit", "-qm", "init")
 	refresh(m)
 	press(m, "j", "e", "G", "l")
-	if !strings.Contains(ansi.Strip(m.render()), "working tree clean") {
-		t.Error("expected clean state")
+	// Wide and narrow panes, with and without room for the drawing.
+	for _, size := range [][2]int{{120, 30}, {60, 30}, {30, 8}, {10, 4}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		screen := m.render()
+		lines := strings.Split(screen, "\n")
+		if len(lines) != size[1] {
+			t.Errorf("%v: %d rows", size, len(lines))
+		}
+		for _, l := range lines {
+			if w := ansi.StringWidth(l); w != size[0] {
+				t.Errorf("%v: row width %d", size, w)
+			}
+		}
+		if size[0] >= 30 && !strings.Contains(ansi.Strip(screen), "working tree clean") {
+			t.Errorf("%v: expected clean state:\n%s", size, ansi.Strip(screen))
+		}
+		if drawn := strings.Contains(screen, "::::"); drawn != (size[1] == 30) {
+			t.Errorf("%v: gecko drawn = %v", size, drawn)
+		}
 	}
 }
 
@@ -393,5 +413,45 @@ func TestFollowsBranchAndHead(t *testing.T) {
 	refresh(m)
 	if s := ansi.Strip(m.render()); !strings.Contains(s, "- one") || strings.Contains(s, "- two") {
 		t.Errorf("diff is stale after HEAD moved:\n%s", s)
+	}
+}
+
+func TestImagePreview(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	img := image.NewRGBA(image.Rect(0, 0, 2000, 1000))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "big.png", buf.String())
+	write(t, dir, "broken.png", "not a picture")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	refresh(m)
+	v := m.View()
+	if len(v.Images) != 1 || v.Images[0].Image.Bounds().Dx() != maxImageSide {
+		t.Fatalf("want one shrunk image, got %+v", v.Images)
+	}
+	if !strings.Contains(ansi.Strip(m.render()), "2000 × 1000 px") {
+		t.Error("missing the image size")
+	}
+	press(m, "j")
+	if len(m.View().Images) != 0 || !strings.Contains(ansi.Strip(m.render()), "could not read image") {
+		t.Error("a broken image should show a note")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 50, Height: 30})
+	press(m, "k")
+	if len(m.View().Images) != 0 {
+		t.Error("no image while the list is alone")
+	}
+	press(m, "l")
+	if len(m.View().Images) != 1 {
+		t.Error("the narrow preview should show the image")
 	}
 }

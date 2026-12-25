@@ -1,7 +1,20 @@
 # gecko
 
+<p align="center"><img src="docs/gecko.png" alt="A green gecko seen from above" width="320"></p>
+
 A small, read-only viewer for what changed in a git repository, built to sit
 next to a coding agent.
+
+![gecko showing a file list beside a syntax highlighted diff](docs/diff.png)
+
+<details>
+<summary>More screenshots: side by side, and the light theme</summary>
+
+![Before and after, side by side](docs/split.png)
+
+![The light theme](docs/light.png)
+
+</details>
 
 ## Install
 
@@ -58,6 +71,9 @@ commits, and it never takes git's index lock.
 
 The right side of the footer shows the toggles in effect: `wrap` or `nowrap`,
 `split`, `follow` and `hidden`.
+
+Images (PNG, JPEG, GIF) are shown as pictures in terminals that can draw them,
+including Rex, Ghostty and kitty, and as colored blocks elsewhere.
 
 The top line shows the branch, the selected file, its line counts and its place
 in the list. File icons need a Nerd Font, which Rex includes; elsewhere install

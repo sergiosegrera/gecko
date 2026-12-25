@@ -30,12 +30,22 @@ type cache struct {
 	lines int
 }
 
+// cost is a preview's share of the cache, in lines. A line weighs about as much
+// as 200 pixels.
+func cost(d Doc) int {
+	n := len(d.Lines)
+	if d.Image != nil {
+		n += d.Image.Bounds().Dx() * d.Image.Bounds().Dy() / 200
+	}
+	return n
+}
+
 func (c *cache) put(key string, d Doc) {
-	if c.docs == nil || c.lines+len(d.Lines) > maxCachedLines {
+	if c.docs == nil || c.lines+cost(d) > maxCachedLines {
 		c.docs, c.lines = map[string]Doc{}, 0
 	}
 	c.docs[key] = d
-	c.lines += len(d.Lines)
+	c.lines += cost(d)
 }
 
 func (m *Model) request(it Item) request {
@@ -52,6 +62,9 @@ func (m *Model) request(it Item) request {
 }
 
 func build(repo *Repo, r request) Doc {
+	if isImage(r.path) {
+		return repo.ImageDoc(r.path)
+	}
 	if r.view == ChangesView {
 		return repo.DiffDoc(*r.change, r.base)
 	}
