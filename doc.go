@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/bluekeyes/go-gitdiff/gitdiff"
+)
+
+type Kind byte
+
+const (
+	Context Kind = iota
+	Added
+	Deleted
+	Hunk
+	Note
+)
+
+type Span struct {
+	Type chroma.TokenType
+	Text string
+}
+
+type Line struct {
+	Kind  Kind
+	Num   int // line number shown in the gutter, 0 for none
+	At    int // line in the working file, for the editor
+	Text  string
+	Spans []Span
+}
+
+// Doc is what the preview pane shows: a diff or a file.
+type Doc struct{ Lines []Line }
+
+func note(s string) Doc { return Doc{[]Line{{Kind: Note, Text: s, At: 1}}} }
+
+// clean expands tabs and drops control characters, so file contents can't
+// send escape sequences to the terminal.
+func clean(s string) string {
+	s = strings.TrimRight(s, "\r\n")
+	s = strings.ReplaceAll(s, "\t", "    ")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func readText(path string) ([]string, string) {
+	st, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return nil, "file does not exist"
+	case !st.Mode().IsRegular():
+		return nil, "not a regular file"
+	case st.Size() > maxFileSize:
+		return nil, "file too large to preview, press e to open it"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return nil, "binary file"
+	}
+	if len(b) == 0 {
+		return nil, "empty file"
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	for i := range lines {
+		lines[i] = clean(lines[i])
+	}
+	return lines, ""
+}
+
+// highlight tokenises src as one block and returns the spans of each line.
+func highlight(path string, src []string) [][]Span {
+	out := make([][]Span, len(src))
+	lexer := lexers.Match(filepath.Base(path))
+	if lexer != nil {
+		it, err := chroma.Coalesce(lexer).Tokenise(nil, strings.Join(src, "\n"))
+		if err == nil {
+			n := 0
+			for _, tok := range it.Tokens() {
+				for i, part := range strings.Split(tok.Value, "\n") {
+					if i > 0 {
+						n++
+					}
+					if part != "" && n < len(out) {
+						out[n] = append(out[n], Span{tok.Type, part})
+					}
+				}
+			}
+			return out
+		}
+	}
+	for i, s := range src {
+		out[i] = []Span{{chroma.Text, s}}
+	}
+	return out
+}
+
+// FileDoc shows a whole file, marking the lines in added.
+func (r *Repo) FileDoc(path string, added map[int]bool) Doc {
+	src, problem := readText(filepath.Join(r.Root, path))
+	if problem != "" {
+		return note(problem)
+	}
+	spans := highlight(path, src)
+	d := Doc{make([]Line, len(src))}
+	for i, s := range src {
+		k := Context
+		if added[i+1] {
+			k = Added
+		}
+		d.Lines[i] = Line{Kind: k, Num: i + 1, At: i + 1, Text: s, Spans: spans[i]}
+	}
+	return d
+}
+
+// DiffDoc shows the uncommitted changes to one file.
+func (r *Repo) DiffDoc(c Change) Doc {
+	if c.Status == '?' {
+		all := map[int]bool{}
+		src, _ := readText(filepath.Join(r.Root, c.Path))
+		for i := range src {
+			all[i+1] = true
+		}
+		return r.FileDoc(c.Path, all)
+	}
+	if fp, err := os.Lstat(filepath.Join(r.Root, c.Path)); err == nil && fp.Size() > maxFileSize {
+		return note("file too large to preview, press e to open it")
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+		"--src-prefix=a/", "--dst-prefix=b/", r.base(), "--"}
+	if c.Orig != "" {
+		args = append(args, c.Orig)
+	}
+	out, err := git(r.Root, append(args, c.Path)...)
+	if err != nil {
+		return note(err.Error())
+	}
+	return parseDiff(c.Path, out)
+}
+
+func parseDiff(path string, patch []byte) Doc {
+	files, _, err := gitdiff.Parse(bytes.NewReader(patch))
+	if err != nil {
+		return note("could not parse diff: " + err.Error())
+	}
+	var d Doc
+	for _, f := range files {
+		if f.IsBinary {
+			return note("binary file")
+		}
+		for _, frag := range f.TextFragments {
+			d.Lines = append(d.Lines, Line{Kind: Hunk, At: max(1, int(frag.NewPosition)),
+				Text: clean(fmt.Sprintf("@@ %d %s", frag.NewPosition, frag.Comment))})
+
+			// Highlight old and new sides separately so each reads as real code.
+			var oldSrc, newSrc []string
+			for _, l := range frag.Lines {
+				s := clean(l.Line)
+				if l.Op != gitdiff.OpAdd {
+					oldSrc = append(oldSrc, s)
+				}
+				if l.Op != gitdiff.OpDelete {
+					newSrc = append(newSrc, s)
+				}
+			}
+			oldSpans, newSpans := highlight(path, oldSrc), highlight(path, newSrc)
+
+			o, n := 0, 0
+			oldNum, newNum := int(frag.OldPosition), int(frag.NewPosition)
+			for _, l := range frag.Lines {
+				line := Line{Text: clean(l.Line), At: max(1, newNum)}
+				switch l.Op {
+				case gitdiff.OpAdd:
+					line.Kind, line.Num, line.Spans = Added, newNum, newSpans[n]
+					n, newNum = n+1, newNum+1
+				case gitdiff.OpDelete:
+					line.Kind, line.Num, line.Spans = Deleted, oldNum, oldSpans[o]
+					o, oldNum = o+1, oldNum+1
+				default:
+					line.Kind, line.Num, line.Spans = Context, newNum, newSpans[n]
+					o, n, oldNum, newNum = o+1, n+1, oldNum+1, newNum+1
+				}
+				d.Lines = append(d.Lines, line)
+			}
+		}
+	}
+	if len(d.Lines) == 0 {
+		return note("no content changes (rename or mode change)")
+	}
+	return d
+}
+
+// AddedLines returns the working-file line numbers that a diff added.
+func (d Doc) AddedLines() map[int]bool {
+	m := map[int]bool{}
+	for _, l := range d.Lines {
+		if l.Kind == Added {
+			m[l.Num] = true
+		}
+	}
+	return m
+}
+
+// FirstDifference is where d first diverges from old, or -1.
+func (d Doc) FirstDifference(old Doc) int {
+	for i, l := range d.Lines {
+		if i >= len(old.Lines) || l.Text != old.Lines[i].Text || l.Kind != old.Lines[i].Kind {
+			return i
+		}
+	}
+	return -1
+}
