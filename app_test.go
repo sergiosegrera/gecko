@@ -209,6 +209,7 @@ func TestPreviewLoadsInBackground(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	refresh(m)
 	m.async = true
+	m.prBusy = true // keep the GitHub lookup out of this test
 
 	// Moving twice before the first preview arrives keeps the old one up.
 	m.move(1)
@@ -453,5 +454,44 @@ func TestImagePreview(t *testing.T) {
 	press(m, "l")
 	if len(m.View().Images) != 1 {
 		t.Error("the narrow preview should show the image")
+	}
+}
+
+func TestPullRequestReplacesBranch(t *testing.T) {
+	// A stand-in for gh, so the test needs no network.
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho '{\"number\":42,\"state\":\"'$STATE'\",\"isDraft\":false}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STATE", "OPEN")
+
+	m := &Model{repo: &Repo{Root: bin}, theme: darker, width: 60, height: 10, branch: "feature", async: true}
+	cmd := m.lookupPR()
+	if cmd == nil || m.lookupPR() != nil {
+		t.Fatal("want exactly one lookup")
+	}
+	m.gotPR(cmd().(prMsg))
+	if got := ansi.Strip(m.header()); !strings.HasPrefix(got, " feature #42") {
+		t.Errorf("header %q", got)
+	}
+	// A long branch name is cut, never the number.
+	m.branch, m.width = strings.Repeat("long-", 20), 40
+	if got := ansi.Strip(m.header()); !strings.Contains(got, "… #42") || ansi.StringWidth(got) != 40 {
+		t.Errorf("narrow header %q", got)
+	}
+	m.branch, m.width = "feature", 60
+	// Switching branches drops the number straight away, and ignores late answers.
+	old := prMsg{"feature", m.pr}
+	m.branch = "main"
+	next := m.lookupPR()
+	m.gotPR(old)
+	if m.pr != nil || next == nil || !strings.HasPrefix(ansi.Strip(m.header()), " main") {
+		t.Errorf("stale pull request shown: %q", ansi.Strip(m.header()))
+	}
+	t.Setenv("STATE", "MERGED")
+	if openPR(bin) != nil {
+		t.Error("a merged pull request is not open")
 	}
 }
