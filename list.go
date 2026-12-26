@@ -15,6 +15,8 @@ type Item struct {
 	Depth      int
 	Dir, Open  bool
 	Change     *Change
+	Turn       int  // in the turns view, one more than the index of its turn
+	Live       bool // a turn still running
 }
 
 // visible drops dotfiles and anything inside a dot directory.
@@ -69,6 +71,8 @@ func (m *Model) rebuild() {
 	}
 	m.items = m.items[:0]
 	switch {
+	case m.view == TurnsView:
+		m.items = m.turnItems()
 	case m.filter != "":
 		if m.repo.Plain { // only files can be picked
 			paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return strings.HasSuffix(p, "/") })
@@ -140,14 +144,14 @@ func (m *Model) current() *Item {
 
 func (m *Model) currentPath() string {
 	if it := m.current(); it != nil {
-		return it.Path
+		return m.rowKey(*it)
 	}
 	return ""
 }
 
 func (m *Model) selectPath(p string) {
 	for i, it := range m.items {
-		if it.Path == p {
+		if m.rowKey(it) == p {
 			m.cursor = i
 			return
 		}
@@ -171,11 +175,13 @@ func (m *Model) setView(v View) {
 	current := m.currentPath()
 	m.view, m.filter, m.cursor, m.top, m.focusDoc = v, "", 0, 0, false
 	m.docPath, m.docKey = "", ""
-	if v == FilesView && current != "" {
-		m.reveal(current)
+	m.doc = note("loading…") // not the other view's preview, while one is built
+	m.layoutRows()
+	if v == FilesView && filePath(current) != "" {
+		m.reveal(filePath(current))
 	} else {
 		m.rebuild()
-		m.selectPath(current)
+		m.selectPath(filePath(current))
 	}
 	m.load()
 }

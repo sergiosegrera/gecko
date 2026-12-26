@@ -13,6 +13,7 @@ type View int
 const (
 	ChangesView View = iota
 	FilesView
+	TurnsView
 )
 
 type Model struct {
@@ -27,6 +28,14 @@ type Model struct {
 	open    map[string]bool // expanded directories
 	all     snapshotMsg     // the lists including hidden files
 	hidden  bool            // show dotfiles
+
+	turns []TurnChanges
+	// turnsLoaded is whether turns includes the unfinished ones.
+	turnsLoaded bool
+	sync        bool   // show the repository of the focused agent
+	syncDir     string // that repository, as last reported
+
+	config string // the file toggles are kept in, "" to keep none
 
 	view   View
 	items  []Item
@@ -70,6 +79,9 @@ type Model struct {
 }
 
 type snapshotMsg struct {
+	live    bool // turns includes the unfinished ones
+	root    string
+	turns   []TurnChanges
 	changes []Change
 	files   []string
 	branch  string
@@ -95,17 +107,19 @@ func (m *Model) Init() tea.Cmd {
 // snapshot reads the repository off the UI goroutine. Only one runs at a time:
 // the next tick is scheduled when its result arrives.
 func (m *Model) snapshot() tea.Cmd {
-	repo := m.repo
+	repo, live := m.repo, m.view == TurnsView
 	return func() tea.Msg {
 		if repo.Plain { // apply lists the files, as it knows which folders are open
-			return snapshotMsg{branch: repo.label()}
+			return snapshotMsg{root: repo.Root, branch: repo.label()}
 		}
 		changes, err := repo.Changes()
 		if err != nil {
-			return snapshotMsg{err: err}
+			return snapshotMsg{root: repo.Root, err: err}
 		}
 		files, err := repo.Files()
-		return snapshotMsg{changes: changes, files: files, branch: repo.Branch(), base: repo.base(), err: err}
+		repo.recordEdits(time.Now())
+		repo.collect()
+		return snapshotMsg{live: live, root: repo.Root, turns: repo.turns(live), changes: changes, files: files, branch: repo.Branch(), base: repo.base(), err: err}
 	}
 }
 
@@ -148,8 +162,16 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		return m.snapshot()
 	case snapshotMsg:
-		m.apply(msg)
+		if msg.root == m.repo.Root { // else it is of the repository we left
+			m.seen.Save() // and pick up what another gecko has seen
+			m.apply(msg)
+		}
 		return tick()
+	case turnsMsg:
+		m.gotTurns(msg)
+	case followMsg:
+		m.syncDir = msg.root
+		m.followAgent()
 	case editorDoneMsg:
 		if msg.err != nil {
 			m.status = "editor: " + msg.err.Error()
@@ -190,13 +212,23 @@ func (m *Model) apply(s snapshotMsg) {
 			latest = c
 		}
 	}
-	current := m.currentPath()
+	current, before := m.currentPath(), m.turns
+	// A refresh begun before the turns view opened lacks the unfinished turns,
+	// and must not take them away again.
+	if s.live || m.view != TurnsView {
+		m.turns, m.turnsLoaded = s.turns, s.live
+	}
 	m.changes, m.branch, m.base = s.changes, s.branch, s.base
 	m.files = visible(s.files, func(p string) string { return p }, m.hidden)
 	m.rebuild()
 	m.selectPath(current)
 
-	if m.follow && m.loaded && latest != nil && !m.typing {
+	if m.view == TurnsView {
+		if m.follow && m.loaded && !m.typing {
+			m.followTurn(before)
+		}
+		m.load()
+	} else if m.follow && m.loaded && latest != nil && !m.typing {
 		before := m.doc
 		same := latest.Path == m.docPath
 		m.reveal(latest.Path)
@@ -219,6 +251,28 @@ func (m *Model) apply(s snapshotMsg) {
 		m.load()
 	}
 	m.loaded = true
+}
+
+// followAgent switches to the focused agent's repository, when syncing.
+func (m *Model) followAgent() {
+	if !m.sync || m.syncDir == "" || m.syncDir == m.repo.Root {
+		return
+	}
+	repo, err := OpenRepo(m.syncDir)
+	if err != nil || repo.Plain {
+		return
+	}
+	m.seen.Save()
+	if m.repo.Plain {
+		m.view = ChangesView
+	}
+	m.repo, m.seen = repo, LoadSeen(repo.Root)
+	m.changes, m.files, m.turns, m.all, m.items = nil, nil, nil, snapshotMsg{}, nil
+	m.turnsLoaded = false
+	m.open, m.cache = map[string]bool{}, cache{}
+	m.cursor, m.top, m.focusDoc, m.loaded, m.typing = 0, 0, false, false, false
+	m.filter, m.search, m.branch, m.base, m.prBranch, m.pr = "", "", "", "", "", nil
+	m.showNote("")
 }
 
 func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }

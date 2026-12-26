@@ -135,7 +135,7 @@ var idleLoop = func() []beat {
 type idleMsg struct{}
 
 func (m *Model) showingEmpty() bool {
-	return !m.help && m.loaded && len(m.items) == 0 && m.filter == ""
+	return !m.help && m.loaded && len(m.items) == 0 && m.filter == "" && !m.turnsLoading()
 }
 
 // margin is the room left of each drawing for the tongue.
@@ -231,6 +231,9 @@ func (m *Model) emptyScreen(w, h int) []string {
 		if len(m.all.files) > 0 {
 			hint = "press . to show hidden files"
 		}
+	}
+	if m.view == TurnsView {
+		message, hint = "no turns yet", "1 for changes"
 	}
 	if n := len(m.all.changes) - len(m.changes); m.view == ChangesView && n > 0 {
 		message, hint = fmt.Sprintf("hidden changes: %d", n), "press . to show them"

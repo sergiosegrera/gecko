@@ -28,6 +28,7 @@ func (p PR) String() string {
 }
 
 type prMsg struct {
+	dir    string
 	branch string
 	pr     *PR // nil when there is no open pull request
 }
@@ -63,12 +64,12 @@ func (m *Model) lookupPR() tea.Cmd {
 	}
 	m.prBusy, m.prAt = true, time.Now()
 	dir, branch := m.repo.Root, m.branch
-	return func() tea.Msg { return prMsg{branch, openPR(dir)} }
+	return func() tea.Msg { return prMsg{dir, branch, openPR(dir)} }
 }
 
 func (m *Model) gotPR(msg prMsg) {
 	m.prBusy = false
-	if msg.branch == m.branch {
+	if msg.dir == m.repo.Root && msg.branch == m.branch {
 		m.pr = msg.pr
 	} else {
 		m.prAt = time.Time{} // the branch moved on; ask again

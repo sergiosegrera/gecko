@@ -16,8 +16,10 @@ const maxCachedLines = 30000
 
 type request struct {
 	key, path, base string
+	start, end      string // the snapshots to compare, in the turns view
 	view            View
 	change          *Change
+	turn            *TurnChanges // to show whole
 }
 
 type docMsg struct {
@@ -50,20 +52,35 @@ func (c *cache) put(key string, d Doc) {
 
 func (m *Model) request(it Item) request {
 	r := request{path: it.Path, view: m.view, base: m.base}
+	if it.Turn > 0 {
+		t := m.turns[it.Turn-1]
+		r.start, r.end = t.Start, t.End
+	}
 	version := ""
-	if it.Change != nil {
+	if turn := m.turnAt(&it); turn != nil {
+		t := *turn
+		t.Changes = visible(t.Changes, func(c Change) string { return c.Path }, m.hidden)
+		r.turn = &t
+		version = fmt.Sprint(t.Start, t.End, t.Live, m.hidden, t.Prompt)
+	} else if it.Change != nil {
 		c := *it.Change
-		r.change, version = &c, c.Hash
+		r.change, version = &c, c.Hash+r.start+r.end
 	} else if st, err := os.Lstat(filepath.Join(m.repo.Root, it.Path)); err == nil {
 		version = fmt.Sprint(st.Size(), st.ModTime().UnixNano())
 	}
-	r.key = fmt.Sprintf("%d\x00%s\x00%s\x00%s", r.view, r.path, version, r.base)
+	r.key = fmt.Sprintf("%s\x00%d\x00%s\x00%s\x00%s", m.repo.Root, r.view, r.path, version, r.base)
 	return r
 }
 
 func build(repo *Repo, r request) Doc {
+	if r.turn != nil {
+		return repo.WholeTurnDoc(*r.turn)
+	}
 	if isImage(r.path) {
 		return repo.ImageDoc(r.path)
+	}
+	if r.view == TurnsView {
+		return repo.TurnDoc(*r.change, r.start, r.end)
 	}
 	if r.view == ChangesView {
 		return repo.DiffDoc(*r.change, r.base)
@@ -80,6 +97,12 @@ func build(repo *Repo, r request) Doc {
 func (m *Model) load() {
 	it := m.current()
 	switch {
+	case it == nil && m.turnsLoading() && m.async:
+		m.showNote("loading turns…")
+		return
+	case it == nil && m.view == TurnsView:
+		m.showNote("no turns with changes yet")
+		return
 	case it == nil && m.view == ChangesView:
 		if n := len(m.all.changes) - len(m.changes); n > 0 {
 			m.showNote(fmt.Sprintf("hidden changes: %d, press . to show", n))
@@ -90,7 +113,7 @@ func (m *Model) load() {
 	case it == nil:
 		m.showNote("no files")
 		return
-	case it.Dir:
+	case it.Dir && it.Turn == 0:
 		m.showNote(it.Path + "/")
 		return
 	}

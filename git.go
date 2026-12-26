@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,6 +38,10 @@ type Repo struct {
 	key    string
 	counts map[string][2]int
 	files  []string
+
+	mu    sync.Mutex          // guards diffs and edits
+	diffs map[string][]Change // by the two snapshots compared
+	edits edits
 }
 
 type fingerprint struct {
@@ -47,18 +51,8 @@ type fingerprint struct {
 	lines int
 }
 
-func git(dir string, args ...string) ([]byte, error) {
-	// --no-optional-locks: never take index.lock while an agent is using git.
-	base := []string{"--no-optional-locks", "--literal-pathspecs", "-c", "core.quotepath=false", "-C", dir}
-	cmd := exec.Command("git", append(base, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
-}
+// git runs without taking index.lock while an agent is using git.
+func git(dir string, args ...string) ([]byte, error) { return gitEnv(dir, nil, args...) }
 
 func OpenRepo(dir string) (*Repo, error) {
 	out, err := git(dir, "rev-parse", "--show-toplevel")

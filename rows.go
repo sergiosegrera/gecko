@@ -139,7 +139,10 @@ func (m *Model) layoutRows() {
 			return nil
 		}
 		l := m.doc.Lines[i]
-		if !m.wrap || l.Kind == Hunk || l.Kind == Note {
+		if l.Kind == Title { // a prompt is prose: always wrapped, with no gutter
+			return wrapText(l.Text, max(1, width-2))
+		}
+		if !m.wrap || l.Kind == Hunk || l.Kind == Note || l.Kind == File {
 			return []Seg{{From: m.hscroll, To: m.hscroll + w}}
 		}
 		return wrapText(l.Text, w)

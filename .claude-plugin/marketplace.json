@@ -1,0 +1,11 @@
+{
+  "name": "gecko",
+  "owner": { "name": "sergiosegrera" },
+  "plugins": [
+    {
+      "name": "gecko",
+      "source": "./claude-plugin",
+      "description": "Record what each turn changed, for the gecko viewer"
+    }
+  ]
+}

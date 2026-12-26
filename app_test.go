@@ -484,7 +484,7 @@ func TestPullRequestReplacesBranch(t *testing.T) {
 	}
 	m.branch, m.width = "feature", 60
 	// Switching branches drops the number straight away, and ignores late answers.
-	old := prMsg{"feature", m.pr}
+	old := prMsg{m.repo.Root, "feature", m.pr}
 	m.branch = "main"
 	next := m.lookupPR()
 	m.gotPR(old)

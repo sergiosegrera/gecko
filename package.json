@@ -1,0 +1,7 @@
+{
+  "name": "gecko-pi",
+  "private": true,
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./pi/gecko.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
+}

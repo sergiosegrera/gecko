@@ -24,7 +24,7 @@ func (m *Model) listWidth() int {
 		return m.width
 	}
 	w := clamp(m.width*30/100, 20, 46)
-	if m.split && m.view == ChangesView {
+	if m.split && m.view != FilesView {
 		w = clamp(m.width*20/100, 18, 36)
 	}
 	return min(w, m.width/2)
@@ -79,6 +79,43 @@ func bar(w int, bg string, cells ...cell) string {
 	return b.String()
 }
 
+// middle cuts s to w columns from its middle, so that both ends of a name, and
+// with them its extension, can still be read.
+func middle(s string, w int) string {
+	total := ansi.StringWidth(s)
+	if total <= w {
+		return s
+	}
+	if w <= 1 {
+		return ansi.Truncate(s, w, "…")
+	}
+	head := (w - 1) / 2
+	tail := w - 1 - head
+	return ansi.Truncate(s, head, "") + "…" + ansi.TruncateLeft(s, total-tail, "")
+}
+
+// shortPath cuts a path to w columns, giving up folders before the file name.
+func shortPath(p string, w int) string {
+	if ansi.StringWidth(p) <= w {
+		return p
+	}
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return middle(p, w)
+	}
+	name := p[i:] // with its slash
+	if room := w - ansi.StringWidth(name); room >= 2 {
+		return ansi.Truncate(p[:i], room, "…") + name
+	}
+	return "…/" + middle(p[i+1:], max(1, w-2))
+}
+
+// fit truncates or pads s to exactly w columns.
+func fit(s string, w int) string {
+	s = ansi.Truncate(s, w, "…")
+	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
+}
+
 // header is a breadcrumb: the branch, then the selected file, its line counts
 // and its place among the changes.
 func (m *Model) header() string {
@@ -87,7 +124,16 @@ func (m *Model) header() string {
 	name := ""
 	if it := m.current(); it != nil {
 		name = clean(it.Path)
-		if it.Dir {
+		if turn := m.turnAt(it); turn != nil {
+			name = clean(turn.title())
+			added, del := turn.stats()
+			if added > 0 {
+				right = append(right, cell{fmt.Sprintf(" +%d", added), t.Green, false})
+			}
+			if del > 0 {
+				right = append(right, cell{fmt.Sprintf(" -%d", del), t.Red, false})
+			}
+		} else if it.Dir {
 			name += "/"
 		} else if c := it.Change; c != nil {
 			if c.Added > 0 {
@@ -120,10 +166,11 @@ func (m *Model) header() string {
 	}
 	if name != "" {
 		left = append(left, cell{" › ", t.Dim, false})
-		// A long path loses its start, so the file name stays readable.
 		room := max(1, m.width-used-3)
-		if over := ansi.StringWidth(name) - room; over > 0 {
-			name = ansi.TruncateLeft(name, over+1, "…")
+		if turn := m.turnAt(m.current()); turn != nil {
+			name = turn.shortTitle(room)
+		} else {
+			name = shortPath(name, room)
 		}
 		left = append(left, cell{name, t.Fg, true})
 		used += 3 + ansi.StringWidth(name)
@@ -149,6 +196,12 @@ func (m *Model) footer() string {
 	}
 	if m.split {
 		on = append(on, cell{"split", t.Purple, false})
+	}
+	if m.turnsLoading() && m.async {
+		on = append(on, cell{"loading", t.Muted, false})
+	}
+	if m.sync {
+		on = append(on, cell{"sync", t.Blue, false})
 	}
 	if m.follow {
 		on = append(on, cell{"follow", t.Cyan, false})
@@ -192,6 +245,9 @@ func (m *Model) listLines(w, h int) []string {
 	m.top = clamp(m.top, 0, len(m.items)-h)
 
 	out := make([]string, 0, h)
+	if len(m.items) == 0 && m.turnsLoading() && m.async {
+		out = append(out, bar(w, "", cell{"  loading turns…", t.Muted, false}))
+	}
 	for i := m.top; i < len(m.items) && len(out) < h; i++ {
 		it := m.items[i]
 		bg := ""
@@ -201,8 +257,12 @@ func (m *Model) listLines(w, h int) []string {
 				bg = t.BgAlt
 			}
 		}
+		if m.turnAt(&it) != nil {
+			out = append(out, m.turnRow(it, w, bg, i == m.cursor))
+			continue
+		}
 		dot := cell{"  ", t.Yellow, false}
-		if !it.Dir && it.Change != nil && m.seen.IsNew(*it.Change) {
+		if !it.Dir && it.Change != nil && it.Turn == 0 && m.seen.IsNew(*it.Change) {
 			dot.text = " ●"
 		}
 		cells := []cell{dot}
@@ -256,11 +316,7 @@ func (m *Model) listLines(w, h int) []string {
 			}
 			cells = append(cells, cell{ansi.Truncate(arrow+clean(it.Name)+"/", room, "…"), t.Blue, false})
 		default:
-			// Keep the file name visible: trim long paths from the left.
-			name := clean(it.Name)
-			if over := ansi.StringWidth(name) - room; over > 0 {
-				name = ansi.TruncateLeft(name, over+1, "…")
-			}
+			name := shortPath(clean(it.Name), room)
 			dir, base := "", name
 			if j := strings.LastIndex(name, "/"); j >= 0 {
 				dir, base = name[:j+1], name[j+1:]
@@ -365,6 +421,22 @@ func (m *Model) docLines(w, h int) []string {
 				bg = t.BgSel
 			}
 			out = append(out, bar(w, bg, cell{" " + l.Text, t.Purple, false}))
+		case l.Kind == Title, l.Kind == File:
+			bg, color := "", t.Fg
+			if l.Kind == File {
+				bg, color = t.BgAlt, t.Blue
+			}
+			if current {
+				bg = t.BgSel
+			}
+			text := l.Text
+			if l.Kind == Title {
+				text = ""
+				for _, s := range slice([]Span{{Text: l.Text}}, r.Seg.From, r.Seg.To-r.Seg.From) {
+					text += s.Text
+				}
+			}
+			out = append(out, bar(w, bg, cell{" " + text, color, true}))
 		case l.Kind == Note:
 			out = append(out, bar(w, "", cell{"  " + clean(l.Text), t.Muted, false}))
 		case split:
@@ -394,11 +466,11 @@ func (m *Model) docLines(w, h int) []string {
 
 var helpText = [][2]string{
 	{"j / k", "move down / up"}, {"gg / G", "top / bottom"},
-	{"ctrl-d / ctrl-u", "half page"}, {"J / K", "scroll preview"},
+	{"space", "open / close folder or turn, else page down"}, {"ctrl-d / ctrl-u", "half page"}, {"J / K", "scroll preview"},
 	{"l / enter", "into preview, open folder"}, {"h / esc", "back, close folder"},
 	{"]c / [c  n / N", "next / previous change"}, {"]f / [f", "next / previous file"}, {"/", "filter files, or search preview"},
-	{"tab  1  2", "changes / files"}, {"e / E", "nvim here / in a Rex split"}, {"o", "open the pull request"},
-	{"m / M", "toggle seen / mark all seen"}, {"f", "follow the latest edit"},
+	{"tab  1  2  3", "changes / files / turns"}, {"a", "sync with the focused Rex agent"}, {"e / E", "nvim here / in a Rex split"}, {"o", "open the pull request"},
+	{"m / M", "toggle seen / mark all seen"}, {"]t / [t", "next / previous turn"}, {"f", "follow the latest edit"},
 	{"w  H / L", "wrap, scroll sideways"}, {".", "show / hide dotfiles"}, {"s", "before / after side by side"}, {"t", "light / dark"}, {"q", "quit"},
 }
 

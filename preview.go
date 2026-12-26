@@ -3,7 +3,10 @@ package main
 import "strings"
 
 func (m *Model) markSeen() {
-	if it := m.current(); it != nil && !it.Dir && it.Change != nil && it.Path == m.docPath && m.previewing() {
+	if it := m.current(); m.turnAt(it) != nil && it.Path == m.docPath && m.previewing() {
+		m.markTurn(*m.turnAt(it), true)
+	}
+	if it := m.current(); it != nil && !it.Dir && it.Change != nil && it.Turn == 0 && it.Path == m.docPath && m.previewing() {
 		m.seen.Mark(*it.Change)
 	}
 }

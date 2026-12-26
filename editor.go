@@ -12,16 +12,25 @@ import (
 
 func (m *Model) edit(split bool) tea.Cmd {
 	it := m.current()
-	if it == nil || it.Dir {
+	if it == nil {
 		return nil
 	}
-	full := filepath.Join(m.repo.Root, it.Path)
+	file, shown := it.Path, it.Path
+	if m.turnAt(it) != nil && m.focusDoc && m.line < len(m.doc.Lines) {
+		file, shown = m.doc.Lines[m.line].Path, m.docPath // the file under the cursor
+		if file == "" {
+			return nil
+		}
+	} else if it.Dir {
+		return nil
+	}
+	full := filepath.Join(m.repo.Root, file)
 	if _, err := os.Lstat(full); err != nil {
 		m.status = "file was deleted"
 		return nil
 	}
 	at := 1
-	if m.docPath == it.Path && m.line < len(m.doc.Lines) {
+	if m.docPath == shown && m.line < len(m.doc.Lines) {
 		at = m.doc.Lines[m.line].At
 	}
 	editor := os.Getenv("VISUAL")

@@ -22,6 +22,8 @@ const (
 	Deleted
 	Hunk
 	Note
+	Title // a turn's prompt
+	File  // starts a file in a whole turn's diff
 )
 
 type Span struct {
@@ -36,6 +38,7 @@ type Line struct {
 	At    int // line in the working file, for the editor
 	Text  string
 	Spans []Span
+	Path  string // the file, where one preview holds several
 }
 
 // Doc is what the preview pane shows: a diff or a file.
@@ -156,11 +159,76 @@ func (r *Repo) DiffDoc(c Change, base string) Doc {
 	return parseDiff(c.Path, out)
 }
 
+// TurnDoc shows what one file changed between two snapshots.
+func (r *Repo) TurnDoc(c Change, start, end string) Doc {
+	s, err := openStore(r.Root)
+	if err != nil {
+		return note(err.Error())
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+		"--src-prefix=a/", "--dst-prefix=b/", start, end, "--"}
+	if c.Orig != "" {
+		args = append(args, c.Orig)
+	}
+	out, err := gitEnv(r.Root, s.env(), append(args, c.Path)...)
+	if err != nil {
+		return note(err.Error())
+	}
+	if len(out) > maxFileSize {
+		return note("diff too large to preview, press e to open the file")
+	}
+	return parseDiff(c.Path, out)
+}
+
+// turnDocs shows what several files changed between two snapshots, by path,
+// with one run of git.
+func (r *Repo) turnDocs(changes []Change, start, end string) (map[string]Doc, error) {
+	s, err := openStore(r.Root)
+	if err != nil {
+		return nil, err
+	}
+	// A very large file is left as "binary", rather than read into memory.
+	args := []string{"-c", "core.bigFileThreshold=1m", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+		"--src-prefix=a/", "--dst-prefix=b/", start, end, "--"}
+	for _, c := range changes {
+		if c.Orig != "" {
+			args = append(args, c.Orig)
+		}
+		args = append(args, c.Path)
+	}
+	out, err := gitEnv(r.Root, s.env(), args...)
+	if err != nil {
+		return nil, err
+	}
+	files, _, err := gitdiff.Parse(bytes.NewReader(out))
+	if err != nil {
+		return nil, fmt.Errorf("could not parse diff: %w", err)
+	}
+	byPath := map[string][]*gitdiff.File{}
+	for _, f := range files {
+		p := f.NewName
+		if f.IsDelete {
+			p = f.OldName
+		}
+		byPath[p] = append(byPath[p], f)
+	}
+	docs := map[string]Doc{}
+	for _, c := range changes {
+		docs[c.Path] = diffLines(c.Path, byPath[c.Path])
+	}
+	return docs, nil
+}
+
 func parseDiff(path string, patch []byte) Doc {
 	files, _, err := gitdiff.Parse(bytes.NewReader(patch))
 	if err != nil {
 		return note("could not parse diff: " + err.Error())
 	}
+	return diffLines(path, files)
+}
+
+// diffLines lays out the parsed diff of one file.
+func diffLines(path string, files []*gitdiff.File) Doc {
 	var d Doc
 	for _, f := range files {
 		if f.IsBinary {

@@ -37,10 +37,24 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "[c":
 		m.nextHunk(-1)
 		return m, nil
+	case "]t":
+		m.nextTurn(1)
+		return m, nil
+	case "[t":
+		m.nextTurn(-1)
+		return m, nil
 	case "]f":
+		if m.focusDoc && m.turnAt(m.current()) != nil {
+			m.nextFileHeading(1)
+			return m, nil
+		}
 		m.nextFile(1)
 		return m, nil
 	case "[f":
+		if m.focusDoc && m.turnAt(m.current()) != nil {
+			m.nextFileHeading(-1)
+			return m, nil
+		}
 		m.nextFile(-1)
 		return m, nil
 	}
@@ -56,7 +70,7 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.repo.Plain {
 		switch k {
-		case "tab", "1", "f", "s", "o":
+		case "tab", "1", "3", "f", "s", "o":
 			m.status = "not a git repository"
 			return m, nil
 		}
@@ -79,7 +93,15 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		step(half)
 	case "ctrl+u":
 		step(-half)
-	case "ctrl+f", "pgdown", "space":
+	case "space":
+		// On a folder or a turn in the list, space opens and closes it.
+		if it := m.current(); it != nil && it.Dir && !m.focusDoc {
+			m.open[it.Path] = !it.Open
+			m.reload()
+			break
+		}
+		step(2 * half)
+	case "ctrl+f", "pgdown":
 		step(2 * half)
 	case "ctrl+b", "pgup":
 		step(-2 * half)
@@ -88,7 +110,19 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "K", "ctrl+y":
 		m.scroll(-3)
 	case "l", "right", "enter":
-		if it := m.current(); it != nil && it.Dir && !m.focusDoc {
+		if it := m.current(); m.turnAt(it) != nil && !m.focusDoc {
+			// l opens the list of files first; enter goes straight to the diffs.
+			if !it.Open {
+				m.open[it.Path] = true
+				m.reload()
+				if k != "enter" {
+					return m, nil
+				}
+			}
+			m.focusDoc = true
+			m.load()
+			m.whenShown(m.markSeen)
+		} else if it != nil && it.Dir && !m.focusDoc {
 			m.open[it.Path] = !it.Open || k != "enter"
 			m.reload()
 		} else if it != nil {
@@ -100,9 +134,12 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.focusDoc:
 			m.focusDoc = false
-		case m.view == FilesView && it != nil && it.Dir && it.Open:
+		case m.view != ChangesView && it != nil && it.Dir && it.Open:
 			m.open[it.Path] = false
 			m.reload()
+		case m.view == TurnsView && it != nil && it.Depth > 0:
+			m.selectPath("turn:" + m.turns[it.Turn-1].ID)
+			m.load()
 		case m.view == FilesView && it != nil && it.Depth > 0:
 			m.selectPath(path.Dir(it.Path))
 			m.load()
@@ -124,11 +161,26 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.search = ""
 	case "tab":
-		m.setView(1 - m.view)
+		if m.view == ChangesView {
+			m.setView(FilesView)
+		} else {
+			m.setView(ChangesView)
+		}
 	case "1":
 		m.setView(ChangesView)
 	case "2":
 		m.setView(FilesView)
+	case "3":
+		if m.view != TurnsView {
+			m.setView(TurnsView)
+			if m.async {
+				return m, m.loadTurns()
+			}
+		}
+	case "a":
+		m.sync = !m.sync
+		m.remember("sync", m.sync)
+		m.followAgent()
 	case "/":
 		m.typing = true
 		if m.focusDoc {
@@ -160,6 +212,7 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "s":
 		m.split, m.hscroll = !m.split, 0
+		m.remember("split", m.split)
 		m.layoutRows()
 		m.jump(m.line)
 		if m.view == FilesView {
@@ -167,12 +220,16 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "w":
 		m.wrap, m.hscroll = !m.wrap, 0
+		m.remember("wrap", m.wrap)
 		m.layoutRows()
 		m.moveLine(0)
 	case "f":
 		m.follow = !m.follow
+		m.remember("follow", m.follow)
 	case "m":
-		if it := m.current(); it != nil && !it.Dir && it.Change != nil {
+		if t := m.turnAt(m.current()); t != nil {
+			m.markTurn(*t, m.unseen(*t))
+		} else if it := m.current(); it != nil && !it.Dir && it.Change != nil && it.Turn == 0 {
 			if m.seen.IsNew(*it.Change) {
 				m.seen.Mark(*it.Change)
 			} else {
@@ -180,6 +237,12 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "M":
+		if m.view == TurnsView {
+			for _, t := range m.turns {
+				m.markTurn(t, true)
+			}
+			break
+		}
 		for _, c := range m.changes {
 			m.seen.Mark(c)
 		}
@@ -190,8 +253,10 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.theme = darker
 		}
+		m.remember("theme", m.theme.Name)
 	case ".":
 		m.toggleHidden()
+		m.remember("hidden", m.hidden)
 	case "r":
 		m.cache, m.docKey = cache{}, ""
 		m.reload()
