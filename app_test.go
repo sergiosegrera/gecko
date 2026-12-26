@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -543,5 +544,73 @@ func TestWithoutGit(t *testing.T) {
 	write(t, dir, ".git", "gitdir: /nowhere\n")
 	if _, err := OpenRepo(dir); err == nil {
 		t.Error("want the git error")
+	}
+}
+
+func TestIdleGecko(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	refresh(m)
+	m.async, m.prBusy = true, true
+
+	if m.idle() == nil || m.idle() != nil {
+		t.Error("expected exactly one timer at a time")
+	}
+	still := m.render()
+	m.Update(idleMsg{})
+	if blink := m.render(); blink == still || strings.Contains(blink, "@") {
+		t.Error("expected the gecko to blink")
+	}
+	// The help screen covers the gecko, so its timer is not renewed.
+	m.help = true
+	m.Update(idleMsg{})
+	if m.idling || m.beat != 0 {
+		t.Error("animation should stop when the gecko is hidden")
+	}
+	// Walking moves the legs, within the space the drawing already takes.
+	for i := range geckos {
+		one, two := posed(i, pose{gait: 1}), posed(i, pose{gait: 2})
+		if slices.Equal(one, two) || len(one) != len(geckos[i]) || len(two) != len(geckos[i]) {
+			t.Errorf("gecko %d: legs don't move", i)
+		}
+		for _, legs := range strides[i] {
+			if len(legs) > len(geckos[i])-4 { // the tail alone is below
+				t.Errorf("gecko %d: stride covers the tail", i)
+			}
+		}
+		width := 0
+		for _, l := range geckos[i] {
+			width = max(width, len(l))
+		}
+		for _, l := range append(one, two...) {
+			if len(l) > margin+width {
+				t.Errorf("gecko %d: stride too wide: %q", i, l)
+			}
+		}
+	}
+	// Every step of the loop keeps the pane its size, walk included.
+	m.help = false
+	for _, size := range [][2]int{{100, 30}, {48, 22}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for i := range idleLoop {
+			m.beat = i
+			screen := m.render()
+			lines := strings.Split(screen, "\n")
+			if len(lines) != size[1] || !strings.Contains(ansi.Strip(screen), "working tree clean") {
+				t.Fatalf("%v beat %d:\n%s", size, i, ansi.Strip(screen))
+			}
+			for _, l := range lines {
+				if w := ansi.StringWidth(l); w != size[0] {
+					t.Fatalf("%v beat %d: row width %d", size, i, w)
+				}
+			}
+		}
 	}
 }

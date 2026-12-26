@@ -419,7 +419,7 @@ func (m *Model) render() string {
 			body = append(body, bar(m.width, ""))
 		}
 		body = body[:h]
-	case m.loaded && len(m.items) == 0 && m.filter == "":
+	case m.showingEmpty():
 		body = m.emptyScreen(m.width, h)
 	case !m.previewing():
 		body = m.listLines(m.width, h)

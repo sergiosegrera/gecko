@@ -65,6 +65,8 @@ type Model struct {
 	width    int
 	height   int
 	loaded   bool
+	beat     int  // step of the idle gecko's loop
+	idling   bool // a step is waiting on its timer
 }
 
 type snapshotMsg struct {
@@ -113,7 +115,7 @@ func tick() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
-	return m, tea.Batch(cmd, m.fetch(), m.lookupPR())
+	return m, tea.Batch(cmd, m.fetch(), m.lookupPR(), m.idle())
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
@@ -140,6 +142,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		if m.auto {
 			return tea.RequestBackgroundColor
 		}
+	case idleMsg:
+		m.idling = false
+		m.beat = (m.beat + 1) % len(idleLoop)
 	case tickMsg:
 		return m.snapshot()
 	case snapshotMsg:
