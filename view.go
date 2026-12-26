@@ -469,7 +469,7 @@ var helpText = [][2]string{
 	{"space", "open / close folder or turn, else page down"}, {"ctrl-d / ctrl-u", "half page"}, {"J / K", "scroll preview"},
 	{"l / enter", "into preview, open folder"}, {"h / esc", "back, close folder"},
 	{"]c / [c  n / N", "next / previous change"}, {"]f / [f", "next / previous file"}, {"/", "filter files, or search preview"},
-	{"tab  1  2  3", "changes / files / turns"}, {"a", "sync with the focused Rex agent"}, {"e / E", "nvim here / in a Rex split"}, {"o", "open the pull request"},
+	{"tab  1  2  3", "changes / files / turns"}, {"a", "sync with the focused Rex agent"}, {"e / E", "editor here / in a Rex split"}, {"o", "open the pull request"},
 	{"m / M", "toggle seen / mark all seen"}, {"]t / [t", "next / previous turn"}, {"f", "follow the latest edit"},
 	{"w  H / L", "wrap, scroll sideways"}, {".", "show / hide dotfiles"}, {"s", "before / after side by side"}, {"t", "light / dark"}, {"q", "quit"},
 }

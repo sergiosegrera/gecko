@@ -53,7 +53,9 @@ func (t TurnChanges) when() time.Time {
 func (t TurnChanges) age(now time.Time) string {
 	d := now.Sub(t.when())
 	switch {
-	case t.Live || d < time.Minute:
+	case t.Live:
+		return "live"
+	case d < time.Minute:
 		return "now"
 	case d < time.Hour:
 		return fmt.Sprintf("%dm", int(d.Minutes()))
@@ -207,7 +209,7 @@ func (m *Model) turnRow(it Item, w int, bg string, current bool) string {
 	t := m.turns[it.Turn-1]
 	mark := cell{"  ", th.Yellow, false}
 	if t.Live {
-		mark = cell{" ●", th.Cyan, false}
+		mark = cell{" ◌", th.Cyan, false} // unlike the dot, which means new
 	} else if m.unseen(t) {
 		mark.text = " ●"
 	}
