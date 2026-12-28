@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -212,12 +213,21 @@ func TestPreviewLoadsInBackground(t *testing.T) {
 	m.async = true
 	m.prBusy = true // keep the GitHub lookup out of this test
 
-	// Moving twice before the first preview arrives keeps the old one up.
+	// Moving twice before the first preview arrives keeps the old one up, until
+	// it has been a while.
 	m.move(1)
 	first := m.fetch()
 	m.move(1)
 	if m.docPath != "a.txt" || m.currentPath() != "c.txt" || m.fetch() != nil {
 		t.Fatalf("shown %q, selected %q", m.docPath, m.currentPath())
+	}
+	m.rest()
+	if strings.Contains(m.render(), "loading…") {
+		t.Error("loading shown at once for a text file")
+	}
+	m.Update(restMsg{m.rests})
+	if !strings.Contains(m.render(), "loading…") {
+		t.Error("loading not shown for a slow preview")
 	}
 	// The stale result is cached, not shown; the wanted one is built next.
 	_, next := m.Update(first())
@@ -232,6 +242,125 @@ func TestPreviewLoadsInBackground(t *testing.T) {
 	m.move(-1)
 	if m.docPath != "b.txt" || m.want != nil {
 		t.Errorf("shown %q, want cached b.txt", m.docPath)
+	}
+}
+
+func TestLongPreviewIsColoredAfterItShows(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	write(t, dir, "a.go", "package a\n"+strings.Repeat("var x = 1\n", 3*quickLines))
+	write(t, dir, "b.txt", "b\n")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.async = true
+	m.prBusy = true // keep the GitHub lookup out of this test
+	refresh(m)
+	colored := func() bool { return len(m.doc.Lines[len(m.doc.Lines)-1].Spans) > 1 }
+
+	quick := m.fetch()()
+	_, full := m.Update(quick)
+	if !m.doc.Partial || colored() || full == nil {
+		t.Fatalf("partial %v, colored %v", m.doc.Partial, colored())
+	}
+	press(m, "l", "G")
+	line := m.line
+	m.Update(full())
+	if m.doc.Partial || !colored() || m.line != line || m.filling != nil {
+		t.Errorf("partial %v, colored %v, line %d, want %d", m.doc.Partial, colored(), m.line, line)
+	}
+
+	// Moving on gives the second pass up.
+	m.cache, m.docKey = cache{}, ""
+	m.load()
+	_, full = m.Update(m.fetch()())
+	press(m, "h", "j")
+	if m.filling != nil || full() != nil {
+		t.Error("second pass should be canceled")
+	}
+}
+
+func TestPicturesWaitForTheSelectionToRest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "init", "-q")
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"a.png", "b.png", "c.png", "d.png"} {
+		write(t, dir, n, b.String())
+	}
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.async = true
+	m.prBusy = true // keep the GitHub lookup out of this test
+	refresh(m)
+	pause := func() { m.movedAt = time.Time{} }
+	read := func() {
+		t.Helper()
+		cmd := m.fetch()
+		if cmd == nil {
+			t.Fatal("nothing to read")
+		}
+		m.Update(cmd())
+	}
+	loading := func() bool {
+		return len(m.pictures()) == 0 && strings.Contains(m.render(), "loading…")
+	}
+
+	// The first of a run of moves is read at once, those after it are not.
+	_, cmd := m.Update(nil)
+	if cmd == nil || !m.building || !loading() {
+		t.Fatal("the first picture should be read at once")
+	}
+	m.building = false
+	press(m, "j")
+	first := m.rests
+	press(m, "j")
+	m.Update(restMsg{first})
+	if m.building || !loading() {
+		t.Fatal("read a picture while moving")
+	}
+	// The one rested on is read, and the last is not drawn in the meantime.
+	m.Update(restMsg{m.rests})
+	if !m.building || !loading() {
+		t.Fatal("the picture rested on was not read")
+	}
+	m.building = false
+	read()
+	if m.docPath != "c.png" || len(m.pictures()) != 1 {
+		t.Fatalf("shown %q with %d pictures", m.docPath, len(m.pictures()))
+	}
+	pause()
+	press(m, "j")
+	m.building = false
+	if !loading() {
+		t.Error("drew the last picture while reading the next")
+	}
+	read()
+
+	// One already read is drawn at once, unless passed over.
+	pause()
+	press(m, "k")
+	if len(m.pictures()) != 1 {
+		t.Error("a picture read before should be drawn at once")
+	}
+	press(m, "j")
+	if !loading() {
+		t.Error("drew a picture while moving")
+	}
+	m.Update(restMsg{m.rests})
+	if len(m.pictures()) != 1 {
+		t.Error("picture should be drawn once rested on")
 	}
 }
 

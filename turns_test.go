@@ -411,7 +411,7 @@ func TestRunningTurnBeforeAnyEdit(t *testing.T) {
 		t.Fatalf("turns = %+v", got)
 	}
 	var text []string
-	for _, l := range repo.WholeTurnDoc(got[0]).Lines {
+	for _, l := range repo.WholeTurnDoc(got[0], nil).Lines {
 		text = append(text, l.Text)
 	}
 	if !strings.Contains(strings.Join(text, "\n"), "no changes yet") {

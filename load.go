@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,8 +12,15 @@ import (
 // Building a preview runs git and the highlighter, which takes tens of
 // milliseconds: too slow to do between two key presses. It happens in the
 // background, one at a time, and results are cached.
+//
+// Most of that time is highlighting, so a preview first has only its start
+// colored, and can be shown almost at once. The rest is colored while it stays
+// on screen, and given up on as soon as another is wanted.
 
-const maxCachedLines = 30000
+const (
+	maxCachedLines = 30000
+	quickLines     = 200 // highlighted before a preview is first shown
+)
 
 type request struct {
 	key, path, base string
@@ -23,6 +31,17 @@ type request struct {
 }
 
 type docMsg struct {
+	req request
+	doc Doc
+}
+
+// filling is the second pass over the preview on screen.
+type filling struct {
+	key    string
+	cancel context.CancelFunc
+}
+
+type fullMsg struct {
 	req request
 	doc Doc
 }
@@ -45,6 +64,9 @@ func cost(d Doc) int {
 func (c *cache) put(key string, d Doc) {
 	if c.docs == nil || c.lines+cost(d) > maxCachedLines {
 		c.docs, c.lines = map[string]Doc{}, 0
+	}
+	if old, ok := c.docs[key]; ok {
+		c.lines -= cost(old)
 	}
 	c.docs[key] = d
 	c.lines += cost(d)
@@ -72,24 +94,31 @@ func (m *Model) request(it Item) request {
 	return r
 }
 
-func build(repo *Repo, r request) Doc {
+// build makes a preview, highlighted as far as p goes.
+func build(repo *Repo, r request, p *painter) Doc {
+	d := buildDoc(repo, r, p)
+	d.Partial = p != nil && p.cut
+	return d
+}
+
+func buildDoc(repo *Repo, r request, p *painter) Doc {
 	if r.turn != nil {
-		return repo.WholeTurnDoc(*r.turn)
+		return repo.WholeTurnDoc(*r.turn, p)
 	}
 	if isImage(r.path) {
 		return repo.ImageDoc(r.path)
 	}
 	if r.view == TurnsView {
-		return repo.TurnDoc(*r.change, r.start, r.end)
+		return repo.TurnDoc(*r.change, r.start, r.end, p)
 	}
 	if r.view == ChangesView {
-		return repo.DiffDoc(*r.change, r.base)
+		return repo.DiffDoc(*r.change, r.base, p)
 	}
 	var added map[int]bool
-	if r.change != nil {
-		added = repo.DiffDoc(*r.change, r.base).AddedLines()
+	if r.change != nil { // only its line numbers are used, so none are colored
+		added = repo.DiffDoc(*r.change, r.base, &painter{}).AddedLines()
 	}
-	return repo.FileDoc(r.path, added)
+	return repo.FileDoc(r.path, added, p)
 }
 
 // load points the preview at the selected row. Until a new preview is built,
@@ -122,15 +151,18 @@ func (m *Model) load() {
 		m.want, m.after = nil, nil
 	}
 	if r.key == m.docKey {
+		m.shown = r
 		return
 	}
 	if d, ok := m.cache.docs[r.key]; ok {
+		m.shown = r
 		m.show(r.path, r.key, d)
 	} else if m.async {
 		m.want = &r
 	} else {
-		d = build(m.repo, r)
+		d = build(m.repo, r, nil)
 		m.cache.put(r.key, d)
+		m.shown = r
 		m.show(r.path, r.key, d)
 	}
 }
@@ -166,18 +198,56 @@ func (m *Model) whenShown(f func()) {
 // fetch starts building the wanted preview if nothing else is being built.
 // Rows passed over while holding j or k are never built.
 func (m *Model) fetch() tea.Cmd {
-	if m.want == nil || m.building {
+	if m.want == nil || m.building || m.moving() {
 		return nil
 	}
 	m.building = true
 	repo, r := m.repo, *m.want
-	return func() tea.Msg { return docMsg{r, build(repo, r)} }
+	return func() tea.Msg { return docMsg{r, build(repo, r, &painter{left: quickLines})} }
 }
 
 func (m *Model) built(msg docMsg) {
 	m.building = false
 	m.cache.put(msg.req.key, msg.doc)
 	if m.want != nil && m.want.key == msg.req.key {
+		m.shown = msg.req
+		m.show(msg.req.path, msg.req.key, msg.doc)
+	}
+}
+
+// fill highlights the rest of the preview on screen, once it is the one wanted.
+// It runs beside fetch, so moving on never waits for it.
+func (m *Model) fill() tea.Cmd {
+	if f := m.filling; f != nil {
+		if f.key == m.docKey && m.want == nil {
+			return nil
+		}
+		f.cancel()
+		m.filling = nil
+	}
+	if !m.doc.Partial || m.want != nil || m.shown.key != m.docKey {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.filling = &filling{m.docKey, cancel}
+	repo, r := m.repo, m.shown
+	return func() tea.Msg {
+		d := build(repo, r, &painter{ctx: ctx})
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fullMsg{r, d}
+	}
+}
+
+func (m *Model) filled(msg fullMsg) {
+	if m.filling == nil || m.filling.key != msg.req.key {
+		return
+	}
+	m.filling.cancel()
+	m.filling = nil
+	m.cache.put(msg.req.key, msg.doc)
+	if m.docKey == msg.req.key {
 		m.show(msg.req.path, msg.req.key, msg.doc)
 	}
 }

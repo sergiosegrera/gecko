@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -18,7 +19,13 @@ const (
 	maxImageFile   = 20 << 20 // bytes
 	maxImagePixels = 40e6     // decoding takes 4 bytes a pixel
 	maxImageSide   = 1200     // larger pictures are shrunk before they are kept
+	// restFor is how long a picture passed to in a run of moves stays selected
+	// before it is read and drawn. It is longer than the time between two
+	// repeats of a held key.
+	restFor = 120 * time.Millisecond
 )
+
+type restMsg struct{ n int }
 
 func isImage(p string) bool {
 	switch strings.ToLower(path.Ext(p)) {
@@ -105,10 +112,80 @@ func shrink(img image.Image, limit int) image.Image {
 	return out
 }
 
+// restOn is the key of the preview being timed: the one being built, or else
+// the picture on screen.
+func (m *Model) restOn() string {
+	switch {
+	case m.want != nil:
+		return m.want.key
+	case m.doc.Image != nil:
+		return m.docKey
+	}
+	return ""
+}
+
+// rest times how long the selection stays on what restOn names, and notes
+// whether it was reached after a pause rather than in a run of quick moves, as
+// from a held key or a wheel.
+func (m *Model) rest() tea.Cmd {
+	key := m.restOn()
+	if !m.async || key == m.resting {
+		return nil
+	}
+	m.resting, m.rested = key, false
+	m.rests++
+	if key == "" {
+		return nil
+	}
+	now := time.Now()
+	m.paused = now.Sub(m.movedAt) > restFor
+	m.movedAt = now
+	n := m.rests
+	return tea.Tick(restFor, func(time.Time) tea.Msg { return restMsg{n} })
+}
+
+// still is whether the selection has stayed put long enough.
+func (m *Model) still() bool { return m.rested && m.resting == m.restOn() }
+
+// awaited is whether the preview being built is of another file than the one
+// held, and whether it is a picture.
+func (m *Model) awaited() (other, picture bool) {
+	if m.want == nil || m.want.path == m.docPath {
+		return false, false
+	}
+	return true, m.want.turn == nil && isImage(m.want.path)
+}
+
+// settled is whether a picture selected now is one to read and draw: at once
+// after a pause, else once still, to see where the run of moves ends.
+func (m *Model) settled() bool { return m.resting == m.restOn() && (m.paused || m.rested) }
+
+// moving is whether a picture is selected and may yet be scrolled past. Reading
+// one is slow, and drawing it holds up key presses, so neither is done for
+// those passed over.
+func (m *Model) moving() bool {
+	other, picture := m.awaited()
+	if !other {
+		picture = m.want == nil && m.doc.Image != nil
+	}
+	return m.async && picture && !m.settled()
+}
+
+// loading is whether to say so in place of the preview. A picture says so at
+// once, as it always takes a while, and so the last one is not drawn again in
+// the meantime. Anything else keeps the last preview up until it has been
+// slow, so as not to flicker.
+func (m *Model) loading() bool {
+	if other, picture := m.awaited(); other {
+		return picture || m.still()
+	}
+	return m.moving()
+}
+
 // pictures places the previewed image over the preview pane. Bubble Tea picks
 // how to draw it: real pixels where the terminal can, colored blocks elsewhere.
 func (m *Model) pictures() []tea.Image {
-	if m.doc.Image == nil || m.help || !m.previewing() || len(m.items) == 0 {
+	if m.doc.Image == nil || m.loading() || m.help || !m.previewing() || len(m.items) == 0 {
 		return nil
 	}
 	x := 0

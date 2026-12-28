@@ -404,7 +404,12 @@ func (m *Model) docLines(w, h int) []string {
 	t := m.theme
 	split := m.comparing()
 	out := make([]string, 0, h)
-	for i := m.offset; i < len(m.rows) && len(out) < h; i++ {
+	first := m.offset
+	if m.loading() { // the preview still held is of another row
+		out = append(out, bar(w, "", cell{"  loading…", t.Muted, false}))
+		first = len(m.rows)
+	}
+	for i := first; i < len(m.rows) && len(out) < h; i++ {
 		r := m.rows[i]
 		l := m.doc.Lines[r.Line]
 		current := m.focusDoc && (r.Line == m.line || r.Old == m.line)

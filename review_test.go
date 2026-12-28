@@ -160,7 +160,7 @@ func TestSubmoduleEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes, _ := s.diff(a, b)
-	docs, err := repo.turnDocs(changes, a, b)
+	docs, err := repo.turnDocs(changes, a, b, nil)
 	if err != nil || len(docs["lib/f.txt"].AddedLines()) != 1 {
 		t.Errorf("docs = %+v, %v", docs, err)
 	}

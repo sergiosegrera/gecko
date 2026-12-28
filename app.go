@@ -49,6 +49,13 @@ type Model struct {
 	want     *request // preview to build
 	after    func()   // to run once it is shown
 	building bool
+	resting  string // the picture being timed, see rest
+	rested   bool
+	paused   bool // it was reached after a pause
+	rests    int
+	movedAt  time.Time // when the selection last reached a new preview
+	shown    request   // what the preview on screen was built from
+	filling  *filling  // the rest of it being highlighted
 	async    bool
 	base     string // commit the diffs compare against
 	rows     []Row
@@ -129,7 +136,7 @@ func tick() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
-	return m, tea.Batch(cmd, m.fetch(), m.lookupPR(), m.idle())
+	return m, tea.Batch(cmd, m.rest(), m.fetch(), m.fill(), m.lookupPR(), m.idle())
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
@@ -142,6 +149,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 	case docMsg:
 		m.built(msg)
+	case restMsg:
+		m.rested = m.rested || msg.n == m.rests
+	case fullMsg:
+		m.filled(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.layoutRows()

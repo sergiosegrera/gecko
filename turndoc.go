@@ -100,7 +100,7 @@ func fileLine(c Change) string {
 }
 
 // WholeTurnDoc is a turn's details followed by the diff of every file.
-func (r *Repo) WholeTurnDoc(t TurnChanges) Doc {
+func (r *Repo) WholeTurnDoc(t TurnChanges, p *painter) Doc {
 	var d Doc
 	add := func(k Kind, text, file string) {
 		d.Lines = append(d.Lines, Line{Kind: k, Text: text, At: 1, Path: file})
@@ -115,7 +115,7 @@ func (r *Repo) WholeTurnDoc(t TurnChanges) Doc {
 	for _, c := range t.Changes[:min(len(t.Changes), maxTurnFiles)] {
 		add(Note, fileLine(c), c.Path)
 	}
-	docs, err := r.turnDocs(t.Changes[:min(len(t.Changes), maxTurnFiles)], t.Start, t.End)
+	docs, err := r.turnDocs(t.Changes[:min(len(t.Changes), maxTurnFiles)], t.Start, t.End, p)
 	if err != nil {
 		add(Note, "", "")
 		add(Note, err.Error(), "")
